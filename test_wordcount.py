@@ -20,8 +20,8 @@ def counts(lines, words, characters):
     return {"lines": lines, "words": words, "characters": characters}
 
 
-def count_bytes(data, top=0):
-    return wordcount.count(io.BytesIO(data), top)
+def count_bytes(data, top=0, min_length=1):
+    return wordcount.count(io.BytesIO(data), top, min_length)
 
 
 class CountTests(unittest.TestCase):
@@ -72,6 +72,17 @@ class CountTests(unittest.TestCase):
             result["top"], [{"word": "a", "count": 2}, {"word": "42", "count": 1}]
         )
 
+    def test_min_length_is_the_length_of_the_normalized_word_in_characters(self):
+        # '"It,"' is 4 characters, but its word "it" is 2: left out.
+        # "日本" is 6 bytes, but 2 characters: left out. "Cat" has exactly 3: kept.
+        data = '"It," it is. 日本 Cat cat\n'.encode("utf-8")
+        result = count_bytes(data, top=5, min_length=3)
+        self.assertEqual(result["top"], [{"word": "cat", "count": 2}])
+        # The counts do not change.
+        self.assertEqual(
+            {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
+        )
+
 
 class NormalizeTests(unittest.TestCase):
     def test_lowercases(self):
@@ -107,6 +118,15 @@ class TopWordsTests(unittest.TestCase):
     def test_n_larger_than_distinct_words_returns_all(self):
         self.assertEqual(
             wordcount.top_words(Counter({"x": 1}), 5), [{"word": "x", "count": 1}]
+        )
+
+    def test_min_length_leaves_out_shorter_words_before_the_top_n_are_selected(self):
+        # "a" and "an" are the most frequent, but too short: the 2 places
+        # go to the most frequent words of 3 or more characters.
+        frequencies = Counter({"a": 5, "an": 4, "the": 3, "cat": 1, "dog": 1})
+        self.assertEqual(
+            wordcount.top_words(frequencies, 2, min_length=3),
+            [{"word": "the", "count": 3}, {"word": "cat", "count": 1}],
         )
 
 
@@ -224,6 +244,58 @@ class CliTests(CliTestCase):
                 code, out, err = self.run_cli("--top", value)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("must be a positive integer", err)
+
+    def test_top_with_min_length_text_output(self):
+        code, out, err = self.run_cli(
+            "--top", "2", "--min-length", "3", stdin=b"a a a an an the the cat\n"
+        )
+        self.assertEqual(
+            (code, out, err),
+            (0, "lines: 1\nwords: 8\ncharacters: 24\ntop 2 words:\n  the: 2\n  cat: 1\n", ""),
+        )
+
+    def test_top_with_min_length_and_json(self):
+        code, out, err = self.run_cli(
+            "--json", "--min-length", "3", "--top", "5", stdin=b'"It," it is. Cat cat\n'
+        )
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                '{"lines": 1, "words": 5, "characters": 21,'
+                ' "top": [{"word": "cat", "count": 2}]}\n',
+                "",
+            ),
+        )
+
+    def test_min_length_must_be_a_positive_integer(self):
+        for value in ("0", "-1", "abc"):
+            with self.subTest(value=value):
+                code, out, err = self.run_cli("--top", "1", "--min-length", value)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(
+                    f"argument --min-length: must be a positive integer, got {value!r}", err
+                )
+
+    def test_min_length_is_not_allowed_without_top(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args in (
+            ("--min-length", "3"),
+            ("--min-length", "3", "--json"),
+            ("--lines-only", "--min-length", "3"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --min-length: requires argument --top\n"
+                    ),
+                    err,
+                )
 
     def test_output_is_utf8_even_when_stdout_is_latin1(self):
         code, out, err = self.run_cli(
@@ -389,6 +461,20 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             json.loads(out)["total"], dict(counts(2, 3, 6), top=[{"word": "x", "count": 2}])
+        )
+
+    def test_min_length_applies_to_the_top_words_of_all_files(self):
+        a = self.write("a.txt", b"x ab abc\n")
+        b = self.write("b.txt", b"ABC ab x x\n")
+        code, out, err = self.run_cli("--top", "5", "--min-length", "2", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                f" 1  3  9 {a}\n 1  4 11 {b}\n 2  7 20 total\n"
+                "top 5 words:\n  ab: 2\n  abc: 2\n",
+                "",
+            ),
         )
 
     def test_missing_file_exits_2_and_the_other_files_still_count(self):

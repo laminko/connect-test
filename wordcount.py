@@ -12,6 +12,11 @@ lowercased and Unicode punctuation and invisible format characters
 (such as a byte order mark) are stripped from both ends ("The," and
 "the" are the same word); tokens with no letter or digit (such as
 "--" or "|") are left out; ties are in alphabetical order.
+--min-length N leaves out of this list the words shorter than N
+characters, counted after that normalization ("It," has 2). The short
+words are left out first, so --top still lists up to its full number
+of words. --min-length does not change the counts, and it cannot be
+used without --top.
 
 With two or more files, like `wc`, each file gets one line
 "lines words characters name", then a line "... total"; the numbers
@@ -68,12 +73,14 @@ def normalize(token):
     return token[start:end].lower()
 
 
-def top_words(frequencies, n):
+def top_words(frequencies, n, min_length=1):
     """Return the n most frequent words as [{"word": w, "count": c}, ...].
 
-    Higher counts come first; equal counts are in alphabetical order.
+    Words shorter than min_length characters are left out before the n are
+    selected. Higher counts come first; equal counts are in alphabetical order.
     """
-    ranked = heapq.nsmallest(n, frequencies.items(), key=lambda item: (-item[1], item[0]))
+    kept = (item for item in frequencies.items() if len(item[0]) >= min_length)
+    ranked = heapq.nsmallest(n, kept, key=lambda item: (-item[1], item[0]))
     return [{"word": word, "count": number} for word, number in ranked]
 
 
@@ -106,16 +113,17 @@ def tally(stream, collect_words=False):
     return {"lines": lines, "words": words, "characters": characters}, frequencies
 
 
-def count(stream, top=0):
+def count(stream, top=0, min_length=1):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
     When top > 0, the result also has "top": the `top` most frequent
-    words (see top_words). See tally for the rules and memory use.
+    words of min_length or more characters (see top_words). See tally
+    for the rules and memory use.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
     result, frequencies = tally(stream, collect_words=top > 0)
     if top:
-        result["top"] = top_words(frequencies, top)
+        result["top"] = top_words(frequencies, top, min_length)
     return result
 
 
@@ -195,6 +203,12 @@ def build_parser():
         help="also list the N most frequent words (case-insensitive)",
     )
     parser.add_argument(
+        "--min-length",
+        type=positive_int,
+        metavar="N",
+        help="with --top, leave out words shorter than N characters",
+    )
+    parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
     return parser
@@ -251,6 +265,9 @@ def main(argv=None):
         for flag, used in (("--json", args.json), ("--top", args.top)):
             if used:
                 parser.error(f"argument --lines-only: not allowed with argument {flag}")
+    if args.min_length is not None and not args.top:
+        # It changes only the --top list: without --top it would do nothing.
+        parser.error("argument --min-length: requires argument --top")
     # A stream closed by the shell (`>&-`) is None in Python.
     if sys.stdout is None:
         return fail("cannot write standard output: it is closed")
@@ -270,7 +287,7 @@ def main(argv=None):
             total[key] += counts[key]
         frequencies.update(words)
     if args.top:
-        total["top"] = top_words(frequencies, args.top)
+        total["top"] = top_words(frequencies, args.top, args.min_length or 1)
     if len(paths) == 1:
         # One input: print its result (the total) or nothing on an error.
         if status:
