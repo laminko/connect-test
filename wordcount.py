@@ -53,6 +53,11 @@ line "lines name" per file, then "lines total". It cannot be used with
 line "words name" per file, then "words total". It cannot be used with
 --json, --top, --bytes, --csv or --lines-only.
 
+--chars-only prints only the number of characters, as a bare number
+(like `wc -m < file`). With two or more files it prints, like `wc -m`,
+one line "characters name" per file, then "characters total". It cannot
+be used with --json, --top, --bytes, --csv, --lines-only or --words-only.
+
 --csv prints the counts as CSV: a header line "lines,words,characters"
 (with --bytes, ",bytes" is added), then one line of numbers. With two
 or more files the header starts with "file", then there is one line per
@@ -302,6 +307,12 @@ def build_parser():
         " --csv or --lines-only)",
     )
     parser.add_argument(
+        "--chars-only",
+        action="store_true",
+        help="print only the number of characters (not with --json, --top,"
+        " --bytes, --csv, --lines-only or --words-only)",
+    )
+    parser.add_argument(
         "--bytes",
         action="store_true",
         help="also print the size in bytes (like wc -c)",
@@ -400,6 +411,17 @@ def main(argv=None):
         ):
             if used:
                 parser.error(f"argument --words-only: not allowed with argument {flag}")
+    if args.chars_only:
+        for flag, used in (
+            ("--json", args.json),
+            ("--top", args.top),
+            ("--bytes", args.bytes),
+            ("--csv", args.csv),
+            ("--lines-only", args.lines_only),
+            ("--words-only", args.words_only),
+        ):
+            if used:
+                parser.error(f"argument --chars-only: not allowed with argument {flag}")
     if args.csv:
         # A CSV line has one value per column: no room for the --top list.
         for flag, used in (
@@ -453,6 +475,8 @@ def main(argv=None):
             output = str(total["lines"])
         elif args.words_only:
             output = str(total["words"])
+        elif args.chars_only:
+            output = str(total["characters"])
         elif args.json:
             output = json.dumps(total)
         elif args.csv:
@@ -463,6 +487,8 @@ def main(argv=None):
         output = format_table(rows, total, fields=("lines",))
     elif args.words_only:
         output = format_table(rows, total, fields=("words",))
+    elif args.chars_only:
+        output = format_table(rows, total, fields=("characters",))
     elif args.json:
         files = [{"file": name, **counts} for name, counts in rows]
         output = json.dumps({"files": files, "total": total})

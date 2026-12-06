@@ -794,6 +794,74 @@ class CliTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("--words-only print only the number of words", " ".join(out.split()))
 
+    def test_chars_only_prints_just_the_character_count(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--chars-only", path)
+        self.assertEqual((code, out, err), (0, "16\n", ""))
+
+    def test_chars_only_reads_standard_input(self):
+        # Same character rule as without the flag: code points, not bytes;
+        # "\r\n" is 2 and a BOM is 1.
+        for data, expected in (
+            ("héllo 日本語\n".encode("utf-8"), "10\n"),
+            (b"a\r\nb", "4\n"),
+            (b"\xef\xbb\xbfx", "2\n"),
+            (b"", "0\n"),
+        ):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--chars-only", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_chars_only_is_not_allowed_with_json_top_bytes_csv_lines_only_or_words_only(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--chars-only", "--json"), "--json"),
+            (("--json", "--chars-only"), "--json"),
+            (("--chars-only", "--top", "1"), "--top"),
+            (("--top", "1", "--chars-only"), "--top"),
+            (("--chars-only", "--bytes"), "--bytes"),
+            (("--bytes", "--chars-only"), "--bytes"),
+            (("--chars-only", "--csv"), "--csv"),
+            (("--csv", "--chars-only"), "--csv"),
+            (("--chars-only", "--lines-only"), "--lines-only"),
+            (("--lines-only", "--chars-only"), "--lines-only"),
+            (("--chars-only", "--words-only"), "--words-only"),
+            (("--words-only", "--chars-only"), "--words-only"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --chars-only:"
+                        f" not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
+
+    def test_chars_only_keeps_input_errors(self):
+        code, out, err = self.run_cli("--chars-only", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--chars-only", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_help_describes_chars_only(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--chars-only print only the number of characters", " ".join(out.split())
+        )
+
     def test_csv_prints_a_header_line_and_one_line_of_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli("--csv", path)
@@ -1101,6 +1169,30 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual(
             (code, out, err),
             (1, f"3 {a}\n3 total\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
+        )
+
+    def test_chars_only_prints_characters_and_name_per_file_then_total(self):
+        # Like `wc -m a b`. 16 + 98 = 114 characters: the width (3 digits)
+        # comes from the total, not from the widest file. 日本 is 2
+        # characters (6 bytes).
+        a = self.write("a.txt", b"hello world\nfoo\n")
+        b = self.write("b.txt", "日本".encode("utf-8") + b"x" * 95 + b"\n")
+        expected = f" 16 {a}\n 98 {b}\n114 total\n"
+        for args in (("--chars-only", a, b), (a, "--chars-only", b), (a, b, "--chars-only")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_chars_only_missing_or_invalid_file_and_the_other_files_still_count(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--chars-only", a, missing, b)
+        self.assertEqual((code, out, err), (2, f"16 {a}\n14 {b}\n30 total\n", message))
+        bad = self.write("bad.bin", b"bad \xff byte\n")
+        code, out, err = self.run_cli("--chars-only", a, bad)
+        self.assertEqual(
+            (code, out, err),
+            (1, f"16 {a}\n16 total\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
         )
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
