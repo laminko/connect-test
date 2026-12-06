@@ -62,16 +62,17 @@ def top_words(frequencies, n):
     return [{"word": word, "count": number} for word, number in ranked]
 
 
-def count(stream, top=0):
+def tally(stream, collect_words=False):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
-    When top > 0, the result also has "top": the `top` most frequent
-    words (see top_words). Tokens with no letter or digit count as
-    words but are not in that list.
+    Return (counts, frequencies): counts is {"lines", "words", "characters"};
+    frequencies is a Counter of the normalized words (see normalize) when
+    collect_words is true, else it is empty. Tokens with no letter or
+    digit count as words but are not in frequencies.
 
     The stream is read one line at a time: memory grows with the longest
-    line and, with top > 0, with the number of distinct words, but not
-    with the number of lines. A UTF-8 sequence never contains the byte
+    line and, with collect_words, with the number of distinct words, but
+    not with the number of lines. A UTF-8 sequence never contains the byte
     b"\\n", so each line decodes on its own, and no word spans two lines.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
@@ -83,11 +84,21 @@ def count(stream, top=0):
         lines += text.count("\n")
         words += len(tokens)
         characters += len(text)
-        if top:
+        if collect_words:
             frequencies.update(
                 word for word in map(normalize, tokens) if any(ch.isalnum() for ch in word)
             )
-    result = {"lines": lines, "words": words, "characters": characters}
+    return {"lines": lines, "words": words, "characters": characters}, frequencies
+
+
+def count(stream, top=0):
+    """Count lines, words and characters in a binary stream of UTF-8 text.
+
+    When top > 0, the result also has "top": the `top` most frequent
+    words (see top_words). See tally for the rules and memory use.
+    Raises UnicodeDecodeError when the input is not valid UTF-8.
+    """
+    result, frequencies = tally(stream, collect_words=top > 0)
     if top:
         result["top"] = top_words(frequencies, top)
     return result
@@ -155,27 +166,41 @@ def fail(message, code=EXIT_ERROR):
     return code
 
 
-def main(argv=None):
-    use_utf8_output()
-    args = build_parser().parse_args(argv)
-    # A stream closed by the shell (`<&-`, `>&-`) is None in Python.
-    if sys.stdout is None:
-        return fail("cannot write standard output: it is closed")
-    source = "standard input" if args.file is None else repr(args.file)
+def tally_source(path, collect_words):
+    """Tally the file at path, or standard input when path is None.
+
+    Return ((counts, frequencies), 0) on success (see tally). On an error,
+    print the message and return (None, exit status).
+    """
+    source = "standard input" if path is None else repr(path)
     try:
-        if args.file is None:
+        if path is None:
+            # A stream closed by the shell (`<&-`) is None in Python.
             if sys.stdin is None:
-                return fail("cannot read standard input: it is closed")
-            result = count(sys.stdin.buffer, args.top)
-        else:
-            with open(args.file, "rb") as stream:
-                result = count(stream, args.top)
+                return None, fail("cannot read standard input: it is closed")
+            return tally(sys.stdin.buffer, collect_words), 0
+        with open(path, "rb") as stream:
+            return tally(stream, collect_words), 0
     except OSError as exc:
         # A file that does not exist is a mistake on the command line.
         code = EXIT_USAGE if isinstance(exc, FileNotFoundError) else EXIT_ERROR
-        return fail(f"cannot read {source}: {exc.strerror or exc}", code)
+        return None, fail(f"cannot read {source}: {exc.strerror or exc}", code)
     except UnicodeDecodeError:
-        return fail(f"{source} is not valid UTF-8 text")
+        return None, fail(f"{source} is not valid UTF-8 text")
+
+
+def main(argv=None):
+    use_utf8_output()
+    args = build_parser().parse_args(argv)
+    # A stream closed by the shell (`>&-`) is None in Python.
+    if sys.stdout is None:
+        return fail("cannot write standard output: it is closed")
+    tallied, status = tally_source(args.file, collect_words=args.top > 0)
+    if tallied is None:
+        return status
+    result, frequencies = tallied
+    if args.top:
+        result["top"] = top_words(frequencies, args.top)
     try:
         print(json.dumps(result) if args.json else format_text(result, args.top))
         sys.stdout.flush()
