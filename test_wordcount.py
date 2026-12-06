@@ -290,17 +290,26 @@ class CliTests(CliTestCase):
                 self.assertEqual((code, out, err), (0, expected, ""))
 
     def test_lines_only_is_not_allowed_with_json_or_top(self):
-        path = self.write("a.txt", b"a\n")
-        for args in (
-            ("--lines-only", "--json"),
-            ("--json", "--lines-only"),
-            ("--lines-only", "--top", "1"),
-            ("--top", "1", "--lines-only"),
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--lines-only", "--json"), "--json"),
+            (("--json", "--lines-only"), "--json"),
+            (("--lines-only", "--top", "1"), "--top"),
+            (("--top", "1", "--lines-only"), "--top"),
         ):
             with self.subTest(args=args):
-                code, out, err = self.run_cli(*args, path)
+                code, out, err = self.run_cli(*args, missing)
                 self.assertEqual((code, out), (2, ""))
-                self.assertIn("argument --lines-only: not allowed with argument", err)
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --lines-only:"
+                        f" not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
 
     def test_lines_only_keeps_input_errors(self):
         code, out, err = self.run_cli("--lines-only", stdin=b"\xff\n")
