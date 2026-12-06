@@ -133,6 +133,15 @@ class FormatTableTests(unittest.TestCase):
             "1 2 3 total\ntop 5 words:\n  x: 2",
         )
 
+    def test_lines_field_only_is_aligned_to_the_lines_total(self):
+        # Width comes from the lines total (12: 2 digits), not from the
+        # widest row (7: 1 digit) or the characters total (1016: 4 digits).
+        rows = [("a.txt", counts(5, 3, 16)), ("b b.txt", counts(7, 7, 1000))]
+        self.assertEqual(
+            wordcount.format_table(rows, counts(12, 10, 1016), fields=("lines",)),
+            " 5 a.txt\n 7 b b.txt\n12 total",
+        )
+
 
 class CliTestCase(unittest.TestCase):
     """Run the real script in a subprocess, with files in a temporary directory."""
@@ -277,6 +286,53 @@ class CliTests(CliTestCase):
         self.assertTrue(err.startswith("wordcount: error:"), err)
         self.assertIn("not valid UTF-8", err)
 
+    def test_lines_only_prints_just_the_line_count(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--lines-only", path)
+        self.assertEqual((code, out, err), (0, "2\n", ""))
+
+    def test_lines_only_reads_standard_input(self):
+        # Same line rule as without the flag: text after the last "\n" is not a line.
+        for data, expected in ((b"a\nb\nc", "2\n"), (b"", "0\n")):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--lines-only", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_lines_only_is_not_allowed_with_json_or_top(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--lines-only", "--json"), "--json"),
+            (("--json", "--lines-only"), "--json"),
+            (("--lines-only", "--top", "1"), "--top"),
+            (("--top", "1", "--lines-only"), "--top"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --lines-only:"
+                        f" not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
+
+    def test_lines_only_keeps_input_errors(self):
+        code, out, err = self.run_cli("--lines-only", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--lines-only", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
 
 class SeveralFilesTests(CliTestCase):
     """Two or more files: one line per file and a total line, like `wc`."""
@@ -376,6 +432,36 @@ class SeveralFilesTests(CliTestCase):
         missing2, message2 = self.missing("m2.txt")
         code, out, err = self.run_cli(missing1, missing2)
         self.assertEqual((code, out, err), (2, "0 0 0 total\n", message1 + message2))
+
+    def test_lines_only_prints_lines_and_name_per_file_then_total(self):
+        # Like `wc -l a b`. 5 + 7 = 12 lines: the width (2 digits) comes
+        # from the total, not from the widest file.
+        a = self.write("a.txt", b"x\n" * 5)
+        b = self.write("b.txt", b"one two\nthree\n" + b"y\n" * 5)
+        expected = f" 5 {a}\n 7 {b}\n12 total\n"
+        for args in (("--lines-only", a, b), (a, "--lines-only", b), (a, b, "--lines-only")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_lines_only_missing_file_exits_2_and_the_other_files_still_count(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--lines-only", a, missing, b)
+        self.assertEqual((code, out, err), (2, f"2 {a}\n1 {b}\n3 total\n", message))
+        missing2, message2 = self.missing("m2.txt")
+        code, out, err = self.run_cli("--lines-only", missing, missing2)
+        self.assertEqual((code, out, err), (2, "0 total\n", message + message2))
+
+    def test_lines_only_invalid_utf8_file_exits_1(self):
+        # The file is decoded as UTF-8, as without --lines-only.
+        a, b = self.two_files()
+        bad = self.write("bad.bin", b"bad \xff byte\n")
+        message = f"wordcount: error: {bad!r} is not valid UTF-8 text\n"
+        code, out, err = self.run_cli("--lines-only", bad)
+        self.assertEqual((code, out, err), (1, "", message))
+        code, out, err = self.run_cli("--lines-only", a, bad, b)
+        self.assertEqual((code, out, err), (1, f"2 {a}\n1 {b}\n3 total\n", message))
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
     def test_file_name_that_is_not_utf8_is_printed_as_its_bytes(self):
