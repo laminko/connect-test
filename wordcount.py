@@ -104,13 +104,34 @@ def count(stream, top=0):
     return result
 
 
+def top_lines(result, top):
+    """Return the "top N words:" lines when the result has "top", else []."""
+    if "top" not in result:
+        return []
+    return [f"top {top} words:"] + [
+        f"  {item['word']}: {item['count']}" for item in result["top"]
+    ]
+
+
 def format_text(result, top=0):
     """Return the result as "key: value" lines, then the top words if present."""
-    out = [f"{key}: {result[key]}" for key in FIELDS]
-    if "top" in result:
-        out.append(f"top {top} words:")
-        out.extend(f"  {item['word']}: {item['count']}" for item in result["top"])
-    return "\n".join(out)
+    return "\n".join([f"{key}: {result[key]}" for key in FIELDS] + top_lines(result, top))
+
+
+def format_table(rows, total, top=0):
+    """Return one line per file and a total line, like `wc`.
+
+    rows is a list of (name, counts). Each line is "lines words characters
+    name"; the numbers are right-aligned to the width of the largest total,
+    so the columns line up. The top words in total, if present, follow.
+    """
+    width = len(str(max(total[key] for key in FIELDS)))
+
+    def line(counts, name):
+        return " ".join(f"{counts[key]:>{width}}" for key in FIELDS) + f" {name}"
+
+    out = [line(counts, name) for name, counts in rows] + [line(total, "total")]
+    return "\n".join(out + top_lines(total, top))
 
 
 def positive_int(value):
@@ -127,14 +148,19 @@ def positive_int(value):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Print the line, word and character counts of a text file"
-        " or, when no file is given, of standard input.",
+        description="Print the line, word and character counts of text files"
+        " or, when no file is given, of standard input. With two or more"
+        " files, print one line per file (lines words characters name) and"
+        " a total line.",
         epilog="exit status: 0 on success; 1 when the input cannot be read"
         " or is not UTF-8, or the output cannot be written; 2 for a usage"
         " error or a file that does not exist",
     )
     parser.add_argument(
-        "file", nargs="?", help="path of a UTF-8 text file (default: standard input)"
+        "files",
+        nargs="*",
+        metavar="FILE",
+        help="path of a UTF-8 text file (default: standard input)",
     )
     parser.add_argument(
         "--json", action="store_true", help="print the result as a JSON object"
@@ -153,10 +179,14 @@ def build_parser():
 
 
 def use_utf8_output():
-    """Write stdout and stderr as UTF-8, also on a non-UTF-8 locale (e.g. Latin-1)."""
-    for stream in (sys.stdout, sys.stderr):
+    """Write stdout and stderr as UTF-8, also on a non-UTF-8 locale (e.g. Latin-1).
+
+    On stdout, a file name that is not valid UTF-8 (Python keeps its bytes
+    as surrogates) is written back as its original bytes, like `wc` does.
+    """
+    for stream, errors in ((sys.stdout, "surrogateescape"), (sys.stderr, "strict")):
         if isinstance(stream, io.TextIOWrapper):
-            stream.reconfigure(encoding="utf-8")
+            stream.reconfigure(encoding="utf-8", errors=errors)
 
 
 def fail(message, code=EXIT_ERROR):
@@ -191,18 +221,40 @@ def tally_source(path, collect_words):
 
 def main(argv=None):
     use_utf8_output()
-    args = build_parser().parse_args(argv)
+    # Intermixed: options can come between file names (`a.txt --json b.txt`).
+    args = build_parser().parse_intermixed_args(argv)
     # A stream closed by the shell (`>&-`) is None in Python.
     if sys.stdout is None:
         return fail("cannot write standard output: it is closed")
-    tallied, status = tally_source(args.file, collect_words=args.top > 0)
-    if tallied is None:
-        return status
-    result, frequencies = tallied
+    paths = args.files or [None]  # None is standard input
+    rows, status = [], 0
+    total, frequencies = dict.fromkeys(FIELDS, 0), Counter()
+    for path in paths:
+        tallied, code = tally_source(path, collect_words=args.top > 0)
+        if tallied is None:
+            # Like `wc`, go on with the other files. The highest status
+            # wins: 2 (no such file) over 1 (any other error).
+            status = max(status, code)
+            continue
+        counts, words = tallied
+        rows.append((path, counts))
+        for key in FIELDS:
+            total[key] += counts[key]
+        frequencies.update(words)
     if args.top:
-        result["top"] = top_words(frequencies, args.top)
+        total["top"] = top_words(frequencies, args.top)
+    if len(paths) == 1:
+        # One input: print its result (the total) or nothing on an error.
+        if status:
+            return status
+        output = json.dumps(total) if args.json else format_text(total, args.top)
+    elif args.json:
+        files = [{"file": name, **counts} for name, counts in rows]
+        output = json.dumps({"files": files, "total": total})
+    else:
+        output = format_table(rows, total, args.top)
     try:
-        print(json.dumps(result) if args.json else format_text(result, args.top))
+        print(output)
         sys.stdout.flush()
     except BrokenPipeError:
         # The reader closed the pipe early (e.g. `| head -1`). As in the
@@ -211,7 +263,7 @@ def main(argv=None):
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         return EXIT_ERROR
-    return 0
+    return status
 
 
 if __name__ == "__main__":

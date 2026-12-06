@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest import mock
 
 import wordcount
 
@@ -117,8 +118,24 @@ class FormatTextTests(unittest.TestCase):
         )
 
 
-class CliTests(unittest.TestCase):
-    """Run the real script in a subprocess."""
+class FormatTableTests(unittest.TestCase):
+    def test_one_line_per_file_then_total_aligned_to_widest_number(self):
+        rows = [("a.txt", counts(2, 3, 16)), ("b b.txt", counts(98, 7, 100))]
+        self.assertEqual(
+            wordcount.format_table(rows, counts(100, 10, 116)),
+            "  2   3  16 a.txt\n 98   7 100 b b.txt\n100  10 116 total",
+        )
+
+    def test_top_words_follow_the_total_line(self):
+        total = dict(counts(1, 2, 3), top=[{"word": "x", "count": 2}])
+        self.assertEqual(
+            wordcount.format_table([], total, top=5),
+            "1 2 3 total\ntop 5 words:\n  x: 2",
+        )
+
+
+class CliTestCase(unittest.TestCase):
+    """Run the real script in a subprocess, with files in a temporary directory."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -140,6 +157,10 @@ class CliTests(unittest.TestCase):
             timeout=30,
         )
         return proc.returncode, proc.stdout.decode("utf-8"), proc.stderr.decode("utf-8")
+
+
+class CliTests(CliTestCase):
+    """No file (standard input) or one file."""
 
     def test_file_argument_prints_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
@@ -255,6 +276,131 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertTrue(err.startswith("wordcount: error:"), err)
         self.assertIn("not valid UTF-8", err)
+
+
+class SeveralFilesTests(CliTestCase):
+    """Two or more files: one line per file and a total line, like `wc`."""
+
+    def two_files(self):
+        a = self.write("a.txt", b"hello world\nfoo\n")  # 2 3 16
+        b = self.write("b.txt", b"one two three\n")  # 1 3 14
+        return a, b
+
+    def missing(self, name="missing.txt"):
+        path = str(self.tmp / name)
+        return path, f"wordcount: error: cannot read {path!r}: No such file or directory\n"
+
+    def test_one_line_per_file_and_a_total_line(self):
+        a, b = self.two_files()
+        code, out, err = self.run_cli(a, b)
+        self.assertEqual(
+            (code, out, err), (0, f" 2  3 16 {a}\n 1  3 14 {b}\n 3  6 30 total\n", "")
+        )
+
+    def test_options_can_come_between_files(self):
+        a, b = self.two_files()
+        code, out, err = self.run_cli(a, "--json", b)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["total"], counts(3, 6, 30))
+
+    def test_json_is_one_object_with_files_and_total(self):
+        a, b = self.two_files()
+        code, out, err = self.run_cli("--json", a, b)
+        self.assertEqual((code, err, out.count("\n")), (0, "", 1))
+        self.assertEqual(
+            json.loads(out),
+            {
+                "files": [dict(file=a, **counts(2, 3, 16)), dict(file=b, **counts(1, 3, 14))],
+                "total": counts(3, 6, 30),
+            },
+        )
+
+    def test_top_counts_the_words_of_all_files(self):
+        a = self.write("a.txt", b"b a b\n")
+        b = self.write("b.txt", b"B c\n")
+        code, out, err = self.run_cli("--top", "2", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (0, f" 1  3  6 {a}\n 1  2  4 {b}\n 2  5 10 total\ntop 2 words:\n  b: 3\n  a: 1\n", ""),
+        )
+
+    def test_top_with_json_is_in_the_total(self):
+        a = self.write("a.txt", b"x y\n")
+        b = self.write("b.txt", b"x\n")
+        code, out, err = self.run_cli("--json", "--top", "1", a, b)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out)["total"], dict(counts(2, 3, 6), top=[{"word": "x", "count": 2}])
+        )
+
+    def test_missing_file_exits_2_and_the_other_files_still_count(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli(a, missing, b)
+        self.assertEqual(
+            (code, out, err),
+            (2, f" 2  3 16 {a}\n 1  3 14 {b}\n 3  6 30 total\n", message),
+        )
+
+    def test_invalid_utf8_file_exits_1_and_the_other_files_still_count(self):
+        a, _ = self.two_files()
+        bad = self.write("bad.bin", b"bad \xff byte\n")
+        code, out, err = self.run_cli(bad, a)
+        self.assertEqual(
+            (code, out, err),
+            (
+                1,
+                f" 2  3 16 {a}\n 2  3 16 total\n",
+                f"wordcount: error: {bad!r} is not valid UTF-8 text\n",
+            ),
+        )
+
+    def test_missing_file_exit_status_wins_over_other_errors(self):
+        bad = self.write("bad.bin", b"\xff\n")
+        missing, _ = self.missing()
+        for args in ((bad, missing), (missing, bad)):
+            with self.subTest(args=args):
+                code, out, _ = self.run_cli(*args)
+                self.assertEqual((code, out), (2, "0 0 0 total\n"))
+
+    def test_every_file_missing_prints_a_zero_total(self):
+        missing1, message1 = self.missing("m1.txt")
+        missing2, message2 = self.missing("m2.txt")
+        code, out, err = self.run_cli(missing1, missing2)
+        self.assertEqual((code, out, err), (2, "0 0 0 total\n", message1 + message2))
+
+    @unittest.skipUnless(os.name == "posix", "needs byte file names")
+    def test_file_name_that_is_not_utf8_is_printed_as_its_bytes(self):
+        name = os.path.join(os.fsencode(self.tmp), b"\xff.txt")
+        try:
+            with open(name, "wb") as stream:
+                stream.write(b"x\n")
+        except OSError as exc:  # e.g. macOS APFS refuses names that are not UTF-8
+            self.skipTest(f"file system refuses a non-UTF-8 name: {exc}")
+        a, _ = self.two_files()
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), name, a],
+            capture_output=True,
+            timeout=30,
+        )
+        self.assertEqual(
+            (proc.returncode, proc.stdout, proc.stderr),
+            (0, b" 1  1  2 " + name + b"\n 2  3 16 " + os.fsencode(a) + b"\n 3  4 18 total\n", b""),
+        )
+
+
+class Utf8OutputTests(unittest.TestCase):
+    def test_stdout_writes_a_non_utf8_file_name_as_its_original_bytes(self):
+        raw = io.BytesIO()
+        streams = {
+            "stdout": io.TextIOWrapper(raw, encoding="latin-1"),
+            "stderr": io.TextIOWrapper(io.BytesIO(), encoding="latin-1"),
+        }
+        with mock.patch.multiple(sys, **streams):
+            wordcount.use_utf8_output()
+            print(os.fsdecode(b"\xff.txt"), "日本")
+            sys.stdout.flush()
+        self.assertEqual(raw.getvalue(), b"\xff.txt \xe6\x97\xa5\xe6\x9c\xac\n")
 
 
 @unittest.skipUnless(os.name == "posix", "needs POSIX file descriptors and pipes")
