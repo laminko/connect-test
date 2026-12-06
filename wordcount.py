@@ -214,16 +214,23 @@ def word_list(value):
 
 
 def build_parser():
+    # Raw: argparse would rewrap the examples into one paragraph, so the
+    # description and epilog are wrapped by hand (under 80 columns).
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Print the line, word and character counts of text files"
-        " or, when no file is given, of standard input. With two or more"
-        " files, print one line per file (lines words characters name) and"
-        " a total line.",
-        epilog="exit status: 0 on success; 1 when the input cannot be read"
-        " or is not UTF-8, or the output cannot be written; 2 for a usage"
-        " error or a file that does not exist (with several files, 2 wins"
-        " over 1)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Print the line, word and character counts of text files or, when no\n"
+        "file is given, of standard input. With two or more files, print one\n"
+        "line per file (lines words characters name) and a total line.",
+        epilog="examples:\n"
+        "  wordcount notes.txt                 count one file\n"
+        "  cat notes.txt | wordcount           count standard input\n"
+        "  wordcount *.txt --json              one JSON object for several files\n"
+        "  wordcount --top 5 notes.txt         also list the 5 most frequent words\n"
+        "\n"
+        "exit status: 0 on success; 1 when the input cannot be read or is not\n"
+        "UTF-8, or the output cannot be written; 2 for a usage error or a file\n"
+        "that does not exist (with several files, 2 wins over 1)",
     )
     parser.add_argument(
         "files",
