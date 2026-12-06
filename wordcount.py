@@ -51,12 +51,13 @@ line "lines name" per file, then "lines total". It cannot be used with
 --words-only prints only the number of words, as a bare number (like
 `wc -w < file`). With two or more files it prints, like `wc -w`, one
 line "words name" per file, then "words total". It cannot be used with
---json, --top, --bytes, --csv or --lines-only.
+--json, --top, --bytes, --csv, --tsv or --lines-only.
 
 --chars-only prints only the number of characters, as a bare number
 (like `wc -m < file`). With two or more files it prints, like `wc -m`,
 one line "characters name" per file, then "characters total". It cannot
-be used with --json, --top, --bytes, --csv, --lines-only or --words-only.
+be used with --json, --top, --bytes, --csv, --tsv, --lines-only or
+--words-only.
 
 --csv prints the counts as CSV: a header line "lines,words,characters"
 (with --bytes, ",bytes" is added), then one line of numbers. With two
@@ -65,6 +66,14 @@ file and a line "total", like the text output. A file name with a comma,
 a double quote or a line break is put in double quotes, and each double
 quote in it is doubled (the CSV way). It cannot be used with --json,
 --top or --lines-only.
+
+--tsv prints the counts as tab-separated values, laid out like --csv: a
+header line "lines\\twords\\tcharacters" (with --bytes, "\\tbytes" is
+added), then one line of numbers; with two or more files, a "file"
+column, one line per file and a line "total". A file name with a tab, a
+double quote or a line break is put in double quotes, and each double
+quote in it is doubled; other names, also with commas, are not quoted.
+It cannot be used with --json, --top, --csv or --lines-only.
 
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
@@ -212,16 +221,17 @@ def format_table(rows, total, top=0, fields=FIELDS):
     return "\n".join(out + top_lines(total, top))
 
 
-def format_csv(total, fields=FIELDS, rows=None):
+def format_csv(total, fields=FIELDS, rows=None, delimiter=","):
     """Return the counts of `fields` as CSV lines, starting with a header line.
 
     Without rows (one input), there is one line: the total. rows is a list
     of (name, counts) for two or more files: then the header starts with
     "file", and there is one line per file, then a line "total". Names are
-    quoted when they need it (a comma, a double quote or a line break).
+    quoted when they need it (the delimiter, a double quote or a line
+    break). delimiter "\\t" gives tab-separated values (--tsv).
     """
     out = io.StringIO()
-    writer = csv.writer(out, lineterminator="\n")
+    writer = csv.writer(out, delimiter=delimiter, lineterminator="\n")
     if rows is None:
         writer.writerow(fields)
         writer.writerow([total[key] for key in fields])
@@ -296,6 +306,12 @@ def build_parser():
         " --top or --lines-only)",
     )
     parser.add_argument(
+        "--tsv",
+        action="store_true",
+        help="print the result as tab-separated values, after a header line"
+        " (not with --json, --top, --csv or --lines-only)",
+    )
+    parser.add_argument(
         "--lines-only",
         action="store_true",
         help="print only the number of lines (not with --json, --top or --bytes)",
@@ -304,13 +320,13 @@ def build_parser():
         "--words-only",
         action="store_true",
         help="print only the number of words (not with --json, --top, --bytes,"
-        " --csv or --lines-only)",
+        " --csv, --tsv or --lines-only)",
     )
     parser.add_argument(
         "--chars-only",
         action="store_true",
         help="print only the number of characters (not with --json, --top,"
-        " --bytes, --csv, --lines-only or --words-only)",
+        " --bytes, --csv, --tsv, --lines-only or --words-only)",
     )
     parser.add_argument(
         "--bytes",
@@ -407,6 +423,7 @@ def main(argv=None):
             ("--top", args.top),
             ("--bytes", args.bytes),
             ("--csv", args.csv),
+            ("--tsv", args.tsv),
             ("--lines-only", args.lines_only),
         ):
             if used:
@@ -417,6 +434,7 @@ def main(argv=None):
             ("--top", args.top),
             ("--bytes", args.bytes),
             ("--csv", args.csv),
+            ("--tsv", args.tsv),
             ("--lines-only", args.lines_only),
             ("--words-only", args.words_only),
         ):
@@ -431,6 +449,16 @@ def main(argv=None):
         ):
             if used:
                 parser.error(f"argument --csv: not allowed with argument {flag}")
+    if args.tsv:
+        # Like --csv: one value per column, no room for the --top list.
+        for flag, used in (
+            ("--json", args.json),
+            ("--top", args.top),
+            ("--csv", args.csv),
+            ("--lines-only", args.lines_only),
+        ):
+            if used:
+                parser.error(f"argument --tsv: not allowed with argument {flag}")
     if args.min_length is not None and not args.top:
         # It changes only the --top list: without --top it would do nothing.
         parser.error("argument --min-length: requires argument --top")
@@ -481,6 +509,8 @@ def main(argv=None):
             output = json.dumps(total)
         elif args.csv:
             output = format_csv(total, fields)
+        elif args.tsv:
+            output = format_csv(total, fields, delimiter="\t")
         else:
             output = format_text(total, args.top, fields)
     elif args.lines_only:
@@ -494,6 +524,8 @@ def main(argv=None):
         output = json.dumps({"files": files, "total": total})
     elif args.csv:
         output = format_csv(total, fields, rows)
+    elif args.tsv:
+        output = format_csv(total, fields, rows, delimiter="\t")
     else:
         output = format_table(rows, total, args.top, fields)
     try:

@@ -308,6 +308,43 @@ class FormatCsvTests(unittest.TestCase):
         )
 
 
+class FormatTsvTests(unittest.TestCase):
+    """format_csv with delimiter="\\t", as --tsv uses it."""
+
+    def test_header_line_then_one_line_of_numbers(self):
+        self.assertEqual(
+            wordcount.format_csv(counts(2, 3, 16), delimiter="\t"),
+            "lines\twords\tcharacters\n2\t3\t16",
+        )
+
+    def test_bytes_column_follows_characters(self):
+        total = dict(counts(1, 2, 3), bytes=5)
+        self.assertEqual(
+            wordcount.format_csv(total, wordcount.FIELDS_WITH_BYTES, delimiter="\t"),
+            "lines\twords\tcharacters\tbytes\n1\t2\t3\t5",
+        )
+
+    def test_rows_add_a_file_column_and_a_total_line(self):
+        rows = [("a.txt", counts(2, 3, 16)), ("b b.txt", counts(1, 3, 14))]
+        self.assertEqual(
+            wordcount.format_csv(counts(3, 6, 30), rows=rows, delimiter="\t"),
+            "file\tlines\twords\tcharacters\na.txt\t2\t3\t16\nb b.txt\t1\t3\t14\n"
+            "total\t3\t6\t30",
+        )
+
+    def test_names_are_quoted_only_with_a_tab_a_double_quote_or_a_line_break(self):
+        rows = [
+            ("a,b.txt", counts(1, 1, 1)),
+            ('a\t"b".txt', counts(1, 1, 1)),
+            ("c\nd.txt", counts(0, 0, 0)),
+        ]
+        self.assertEqual(
+            wordcount.format_csv(counts(2, 2, 2), rows=rows, delimiter="\t"),
+            "file\tlines\twords\tcharacters\na,b.txt\t1\t1\t1\n"
+            '"a\t""b"".txt"\t1\t1\t1\n"c\nd.txt"\t0\t0\t0\ntotal\t2\t2\t2',
+        )
+
+
 class CliTestCase(unittest.TestCase):
     """Run the real script in a subprocess, with files in a temporary directory."""
 
@@ -748,7 +785,7 @@ class CliTests(CliTestCase):
                 code, out, err = self.run_cli("--words-only", stdin=data)
                 self.assertEqual((code, out, err), (0, expected, ""))
 
-    def test_words_only_is_not_allowed_with_json_top_bytes_csv_or_lines_only(self):
+    def test_words_only_is_not_allowed_with_json_top_bytes_csv_tsv_or_lines_only(self):
         # The file is missing: if it were read before the check, the error
         # would be "cannot read ..." with no usage line.
         missing = str(self.tmp / "missing.txt")
@@ -761,6 +798,8 @@ class CliTests(CliTestCase):
             (("--bytes", "--words-only"), "--bytes"),
             (("--words-only", "--csv"), "--csv"),
             (("--csv", "--words-only"), "--csv"),
+            (("--words-only", "--tsv"), "--tsv"),
+            (("--tsv", "--words-only"), "--tsv"),
             (("--words-only", "--lines-only"), "--lines-only"),
             (("--lines-only", "--words-only"), "--lines-only"),
         ):
@@ -812,7 +851,7 @@ class CliTests(CliTestCase):
                 code, out, err = self.run_cli("--chars-only", stdin=data)
                 self.assertEqual((code, out, err), (0, expected, ""))
 
-    def test_chars_only_is_not_allowed_with_json_top_bytes_csv_lines_only_or_words_only(self):
+    def test_chars_only_is_not_allowed_with_json_top_bytes_csv_tsv_lines_or_words_only(self):
         # The file is missing: if it were read before the check, the error
         # would be "cannot read ..." with no usage line.
         missing = str(self.tmp / "missing.txt")
@@ -825,6 +864,8 @@ class CliTests(CliTestCase):
             (("--bytes", "--chars-only"), "--bytes"),
             (("--chars-only", "--csv"), "--csv"),
             (("--csv", "--chars-only"), "--csv"),
+            (("--chars-only", "--tsv"), "--tsv"),
+            (("--tsv", "--chars-only"), "--tsv"),
             (("--chars-only", "--lines-only"), "--lines-only"),
             (("--lines-only", "--chars-only"), "--lines-only"),
             (("--chars-only", "--words-only"), "--words-only"),
@@ -911,6 +952,58 @@ class CliTests(CliTestCase):
         code, out, err = self.run_cli("--help")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("--csv print the result as CSV", " ".join(out.split()))
+
+    def test_tsv_prints_a_header_line_and_one_line_of_counts(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--tsv", path)
+        self.assertEqual((code, out, err), (0, "lines\twords\tcharacters\n2\t3\t16\n", ""))
+
+    def test_tsv_reads_standard_input(self):
+        code, out, err = self.run_cli("--tsv", stdin=b"")
+        self.assertEqual((code, out, err), (0, "lines\twords\tcharacters\n0\t0\t0\n", ""))
+
+    def test_tsv_with_bytes(self):
+        code, out, err = self.run_cli("--bytes", "--tsv", stdin="日本\n".encode("utf-8"))
+        self.assertEqual(
+            (code, out, err), (0, "lines\twords\tcharacters\tbytes\n1\t1\t3\t7\n", "")
+        )
+
+    def test_tsv_prints_nothing_on_an_input_error(self):
+        code, out, err = self.run_cli("--tsv", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+
+    def test_tsv_is_not_allowed_with_json_top_csv_or_lines_only(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--tsv", "--json"), "--json"),
+            (("--json", "--tsv"), "--json"),
+            (("--tsv", "--top", "1"), "--top"),
+            (("--top", "1", "--tsv"), "--top"),
+            (("--tsv", "--csv"), "--csv"),
+            (("--csv", "--tsv"), "--csv"),
+            (("--tsv", "--lines-only"), "--lines-only"),
+            (("--lines-only", "--tsv"), "--lines-only"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        f"wordcount: error: argument --tsv: not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
+
+    def test_help_describes_tsv(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--tsv print the result as tab-separated values", " ".join(out.split()))
 
     def test_lines_only_keeps_input_errors(self):
         code, out, err = self.run_cli("--lines-only", stdin=b"\xff\n")
@@ -1074,6 +1167,34 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual(
             (code, out, err),
             (0, f'file,lines,words,characters\n"{a}",1,1,2\n{b},0,0,0\ntotal,1,1,2\n', ""),
+        )
+
+    def test_tsv_has_a_file_column_one_line_per_file_and_a_total_line(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli(a, "--tsv", missing, b, "--bytes")
+        self.assertEqual(
+            (code, out, err),
+            (
+                2,
+                f"file\tlines\twords\tcharacters\tbytes\n{a}\t2\t3\t16\t16\n"
+                f"{b}\t1\t3\t14\t14\ntotal\t3\t6\t30\t30\n",
+                message,
+            ),
+        )
+
+    def test_tsv_quotes_a_file_name_with_a_tab_but_not_with_a_comma(self):
+        a = self.write("a\tb.txt", b"x\n")
+        b = self.write("c,d.txt", b"")
+        code, out, err = self.run_cli("--tsv", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                f'file\tlines\twords\tcharacters\n"{a}"\t1\t1\t2\n{b}\t0\t0\t0\n'
+                "total\t1\t1\t2\n",
+                "",
+            ),
         )
 
     def test_missing_file_exits_2_and_the_other_files_still_count(self):
