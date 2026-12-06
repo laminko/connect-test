@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 import wordcount
@@ -18,8 +19,8 @@ def counts(lines, words, characters):
     return {"lines": lines, "words": words, "characters": characters}
 
 
-def count_bytes(data):
-    return wordcount.count(io.BytesIO(data))
+def count_bytes(data, top=0):
+    return wordcount.count(io.BytesIO(data), top)
 
 
 class CountTests(unittest.TestCase):
@@ -47,6 +48,56 @@ class CountTests(unittest.TestCase):
     def test_invalid_utf8_raises(self):
         with self.assertRaises(UnicodeDecodeError):
             count_bytes(b"bad \xff byte\n")
+
+    def test_no_top_key_by_default(self):
+        self.assertNotIn("top", count_bytes(b"a b a\n"))
+
+    def test_top_merges_case_and_edge_punctuation(self):
+        result = count_bytes(b"The cat. the CAT, the dog!\n", top=2)
+        self.assertEqual(result["words"], 6)
+        self.assertEqual(
+            result["top"], [{"word": "the", "count": 3}, {"word": "cat", "count": 2}]
+        )
+
+    def test_token_without_letter_or_digit_is_a_word_but_not_in_top(self):
+        result = count_bytes(b"a -- | === a 42\n", top=5)
+        self.assertEqual(result["words"], 6)
+        self.assertEqual(
+            result["top"], [{"word": "a", "count": 2}, {"word": "42", "count": 1}]
+        )
+
+
+class NormalizeTests(unittest.TestCase):
+    def test_lowercases(self):
+        self.assertEqual(wordcount.normalize("HeLLo"), "hello")
+
+    def test_strips_edge_punctuation(self):
+        self.assertEqual(wordcount.normalize('"(Hello),"'), "hello")
+
+    def test_keeps_inner_punctuation(self):
+        self.assertEqual(wordcount.normalize("Don't"), "don't")
+        self.assertEqual(wordcount.normalize("e-mail."), "e-mail")
+
+    def test_strips_unicode_punctuation(self):
+        self.assertEqual(wordcount.normalize("«Bonjour»"), "bonjour")
+        self.assertEqual(wordcount.normalize("¡Hola!"), "hola")
+
+    def test_punctuation_only_becomes_empty(self):
+        self.assertEqual(wordcount.normalize("--"), "")
+        self.assertEqual(wordcount.normalize("…"), "")
+
+
+class TopWordsTests(unittest.TestCase):
+    def test_highest_count_first_ties_alphabetical(self):
+        self.assertEqual(
+            wordcount.top_words(Counter({"b": 2, "a": 2, "c": 3}), 3),
+            [{"word": "c", "count": 3}, {"word": "a", "count": 2}, {"word": "b", "count": 2}],
+        )
+
+    def test_n_larger_than_distinct_words_returns_all(self):
+        self.assertEqual(
+            wordcount.top_words(Counter({"x": 1}), 5), [{"word": "x", "count": 1}]
+        )
 
 
 class FormatTextTests(unittest.TestCase):
@@ -112,6 +163,28 @@ class CliTests(unittest.TestCase):
         code, out, err = self.run_cli(stdin=b"\xff\n")
         self.assertEqual((code, out), (1, ""))
         self.assertEqual(err, "wordcount: error: standard input is not valid UTF-8 text\n")
+
+    def test_top_text_output(self):
+        code, out, err = self.run_cli("--top", "2", stdin=b"b a b c b a\n")
+        self.assertEqual(
+            (code, out, err),
+            (0, "lines: 1\nwords: 6\ncharacters: 12\ntop 2 words:\n  b: 3\n  a: 2\n", ""),
+        )
+
+    def test_top_with_json(self):
+        code, out, err = self.run_cli("--json", "--top", "1", stdin=b"x y x")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out),
+            {"lines": 0, "words": 3, "characters": 5, "top": [{"word": "x", "count": 2}]},
+        )
+
+    def test_top_must_be_a_positive_integer(self):
+        for value in ("0", "-1", "abc"):
+            with self.subTest(value=value):
+                code, out, err = self.run_cli("--top", value)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("must be a positive integer", err)
 
     def test_missing_file_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp / "missing.txt"))

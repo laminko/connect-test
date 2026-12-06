@@ -6,18 +6,49 @@ Counting follows `wc`:
 - words: runs of non-whitespace characters,
 - characters: Unicode code points of the UTF-8 decoded text
   (like `wc -m` in a UTF-8 locale; "\\r\\n" counts as 2).
+
+--top N lists the N most frequent words. For this list only, words are
+lowercased and Unicode punctuation is stripped from both ends ("The,"
+and "the" are the same word); tokens with no letter or digit (such as
+"--" or "|") are left out; ties are in alphabetical order.
 """
 
 import argparse
+import heapq
 import json
 import sys
+import unicodedata
+from collections import Counter
 
 PROG = "wordcount"
 FIELDS = ("lines", "words", "characters")
 
 
-def count(stream):
+def normalize(token):
+    """Lowercase a token and strip Unicode punctuation from both ends."""
+    start, end = 0, len(token)
+    while start < end and unicodedata.category(token[start]).startswith("P"):
+        start += 1
+    while end > start and unicodedata.category(token[end - 1]).startswith("P"):
+        end -= 1
+    return token[start:end].lower()
+
+
+def top_words(frequencies, n):
+    """Return the n most frequent words as [{"word": w, "count": c}, ...].
+
+    Higher counts come first; equal counts are in alphabetical order.
+    """
+    ranked = heapq.nsmallest(n, frequencies.items(), key=lambda item: (-item[1], item[0]))
+    return [{"word": word, "count": number} for word, number in ranked]
+
+
+def count(stream, top=0):
     """Count lines, words and characters in a binary stream of UTF-8 text.
+
+    When top > 0, the result also has "top": the `top` most frequent
+    words (see top_words). Tokens with no letter or digit count as
+    words but are not in that list.
 
     The stream is read one line at a time, so memory use does not grow
     with the file size. A UTF-8 sequence never contains the byte b"\\n",
@@ -25,17 +56,41 @@ def count(stream):
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
     lines = words = characters = 0
+    frequencies = Counter()
     for raw in stream:
         text = raw.decode("utf-8")
+        tokens = text.split()
         lines += text.count("\n")
-        words += len(text.split())
+        words += len(tokens)
         characters += len(text)
-    return {"lines": lines, "words": words, "characters": characters}
+        if top:
+            frequencies.update(
+                word for word in map(normalize, tokens) if any(ch.isalnum() for ch in word)
+            )
+    result = {"lines": lines, "words": words, "characters": characters}
+    if top:
+        result["top"] = top_words(frequencies, top)
+    return result
 
 
-def format_text(result):
-    """Return the result as "key: value" lines."""
-    return "\n".join(f"{key}: {result[key]}" for key in FIELDS)
+def format_text(result, top=0):
+    """Return the result as "key: value" lines, then the top words if present."""
+    out = [f"{key}: {result[key]}" for key in FIELDS]
+    if "top" in result:
+        out.append(f"top {top} words:")
+        out.extend(f"  {item['word']}: {item['count']}" for item in result["top"])
+    return "\n".join(out)
+
+
+def positive_int(value):
+    """argparse type: an integer of 1 or more."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value!r}")
+    return number
 
 
 def build_parser():
@@ -50,6 +105,13 @@ def build_parser():
     parser.add_argument(
         "--json", action="store_true", help="print the result as a JSON object"
     )
+    parser.add_argument(
+        "--top",
+        type=positive_int,
+        default=0,
+        metavar="N",
+        help="also list the N most frequent words (case-insensitive)",
+    )
     return parser
 
 
@@ -58,10 +120,10 @@ def main(argv=None):
     source = "standard input" if args.file is None else repr(args.file)
     try:
         if args.file is None:
-            result = count(sys.stdin.buffer)
+            result = count(sys.stdin.buffer, args.top)
         else:
             with open(args.file, "rb") as stream:
-                result = count(stream)
+                result = count(stream, args.top)
     except OSError as exc:
         reason = exc.strerror or exc
         print(f"{PROG}: error: cannot read {source}: {reason}", file=sys.stderr)
@@ -69,7 +131,7 @@ def main(argv=None):
     except UnicodeDecodeError:
         print(f"{PROG}: error: {source} is not valid UTF-8 text", file=sys.stderr)
         return 1
-    print(json.dumps(result) if args.json else format_text(result))
+    print(json.dumps(result) if args.json else format_text(result, args.top))
     return 0
 
 
