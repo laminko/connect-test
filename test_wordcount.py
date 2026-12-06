@@ -429,20 +429,32 @@ class ClosedStreamTests(unittest.TestCase):
             (1, "wordcount: error: cannot write standard output: it is closed\n"),
         )
 
-    def test_broken_pipe_exits_1_without_traceback(self):
+    def run_with_early_reader_exit(self, *extra_files):
+        """Run --top 50000 on a big file; the reader closes the pipe at once."""
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "many.txt"
             # About 600 KB of output: more than a pipe buffer holds.
             path.write_text(" ".join(f"w{i}" for i in range(50000)) + "\n")
             proc = subprocess.Popen(
-                [sys.executable, str(SCRIPT), "--top", "50000", str(path)],
+                [sys.executable, str(SCRIPT), "--top", "50000", str(path), *extra_files],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
             )
             proc.stdout.close()  # the reader quits before reading anything
             err = proc.stderr.read()
             proc.stderr.close()
-            self.assertEqual((proc.wait(timeout=30), err), (1, b""))
+            return proc.wait(timeout=30), err.decode("utf-8")
+
+    def test_broken_pipe_exits_1_without_traceback(self):
+        self.assertEqual(self.run_with_early_reader_exit(), (1, ""))
+
+    def test_broken_pipe_after_a_missing_file_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = str(Path(tmp) / "missing.txt")
+            self.assertEqual(
+                self.run_with_early_reader_exit(missing),
+                (2, f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+            )
 
 
 if __name__ == "__main__":

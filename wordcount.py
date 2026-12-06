@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the line, word and character counts of a text file or standard input.
+"""Print the line, word and character counts of text files or standard input.
 
 Counting follows `wc`:
 - lines: number of newline characters ("\\n"),
@@ -13,12 +13,21 @@ lowercased and Unicode punctuation and invisible format characters
 "the" are the same word); tokens with no letter or digit (such as
 "--" or "|") are left out; ties are in alphabetical order.
 
+With two or more files, like `wc`, each file gets one line
+"lines words characters name", then a line "... total"; the numbers
+are right-aligned to the width of the largest total. --json prints one
+object {"files": [{"file": name, "lines": ...}, ...], "total": {...}}.
+--top lists the top words of all files together, after the total. A
+file that cannot be read gets an error message, and the other files
+are still counted; the total is the sum of the files that were read.
+
 Output is always UTF-8, the same encoding as the input, whatever the
-locale or PYTHONIOENCODING says.
+locale or PYTHONIOENCODING says. A file name that is not UTF-8 is
+printed as its original bytes.
 
 Exit status: 0 on success; 1 when the input cannot be read or is not
 UTF-8, or the output cannot be written; 2 for a usage error or a file
-that does not exist.
+that does not exist. With several files, 2 wins over 1.
 """
 
 import argparse
@@ -154,7 +163,8 @@ def build_parser():
         " a total line.",
         epilog="exit status: 0 on success; 1 when the input cannot be read"
         " or is not UTF-8, or the output cannot be written; 2 for a usage"
-        " error or a file that does not exist",
+        " error or a file that does not exist (with several files, 2 wins"
+        " over 1)",
     )
     parser.add_argument(
         "files",
@@ -259,10 +269,11 @@ def main(argv=None):
     except BrokenPipeError:
         # The reader closed the pipe early (e.g. `| head -1`). As in the
         # Python docs (signal module, "Note on SIGPIPE"): point stdout at
-        # devnull so the flush at exit does not fail again, and exit 1.
+        # devnull so the flush at exit does not fail again, and exit 1
+        # (or 2 if a file did not exist).
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
-        return EXIT_ERROR
+        return max(status, EXIT_ERROR)
     return status
 
 
