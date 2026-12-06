@@ -20,8 +20,8 @@ def counts(lines, words, characters):
     return {"lines": lines, "words": words, "characters": characters}
 
 
-def count_bytes(data, top=0, min_length=1):
-    return wordcount.count(io.BytesIO(data), top, min_length)
+def count_bytes(data, top=0, min_length=1, with_bytes=False):
+    return wordcount.count(io.BytesIO(data), top, min_length, with_bytes)
 
 
 class CountTests(unittest.TestCase):
@@ -83,6 +83,24 @@ class CountTests(unittest.TestCase):
             {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
         )
 
+    def test_bytes_are_the_raw_bytes_of_the_input(self):
+        # Like `wc -c`: a multi-byte character, a BOM and "\r" all count.
+        for data, characters in (
+            (b"", 0),
+            ("héllo 日本語\n".encode("utf-8"), 10),
+            (b"\xef\xbb\xbfa\r\nb", 5),
+        ):
+            with self.subTest(data=data):
+                result = count_bytes(data, with_bytes=True)
+                self.assertEqual((result["characters"], result["bytes"]), (characters, len(data)))
+                # The other counts do not change.
+                self.assertEqual(
+                    {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
+                )
+
+    def test_no_bytes_key_by_default(self):
+        self.assertNotIn("bytes", count_bytes(b"a b\n", top=1))
+
 
 class NormalizeTests(unittest.TestCase):
     def test_lowercases(self):
@@ -137,6 +155,13 @@ class FormatTextTests(unittest.TestCase):
             "lines: 1\nwords: 2\ncharacters: 3",
         )
 
+    def test_bytes_line_follows_characters_and_comes_before_the_top_words(self):
+        result = dict(counts(1, 2, 3), bytes=5, top=[{"word": "x", "count": 2}])
+        self.assertEqual(
+            wordcount.format_text(result, top=1, fields=wordcount.FIELDS_WITH_BYTES),
+            "lines: 1\nwords: 2\ncharacters: 3\nbytes: 5\ntop 1 words:\n  x: 2",
+        )
+
 
 class FormatTableTests(unittest.TestCase):
     def test_one_line_per_file_then_total_aligned_to_widest_number(self):
@@ -160,6 +185,18 @@ class FormatTableTests(unittest.TestCase):
         self.assertEqual(
             wordcount.format_table(rows, counts(12, 10, 1016), fields=("lines",)),
             " 5 a.txt\n 7 b b.txt\n12 total",
+        )
+
+    def test_bytes_column_follows_characters_and_sets_the_width(self):
+        # Width comes from the bytes total (1006: 4 digits), the largest total.
+        rows = [
+            ("a.txt", dict(counts(2, 3, 6), bytes=1000)),
+            ("b.txt", dict(counts(1, 1, 3), bytes=6)),
+        ]
+        total = dict(counts(3, 4, 9), bytes=1006)
+        self.assertEqual(
+            wordcount.format_table(rows, total, fields=wordcount.FIELDS_WITH_BYTES),
+            "   2    3    6 1000 a.txt\n   1    1    3    6 b.txt\n   3    4    9 1006 total",
         )
 
 
@@ -297,6 +334,36 @@ class CliTests(CliTestCase):
                     err,
                 )
 
+    def test_bytes_text_output(self):
+        # "é" and each of 日本語 are more than 1 byte: 10 characters, 17 bytes.
+        path = self.write("a.txt", "héllo 日本語\n".encode("utf-8"))
+        code, out, err = self.run_cli("--bytes", path)
+        self.assertEqual(
+            (code, out, err), (0, "lines: 1\nwords: 2\ncharacters: 10\nbytes: 17\n", "")
+        )
+
+    def test_bytes_with_json(self):
+        # The BOM (3 bytes) and "\r" are characters and bytes.
+        code, out, err = self.run_cli("--json", "--bytes", stdin=b"\xef\xbb\xbfa\r\nb")
+        self.assertEqual(
+            (code, out, err),
+            (0, '{"lines": 1, "words": 2, "characters": 5, "bytes": 7}\n', ""),
+        )
+
+    def test_bytes_comes_before_the_top_words(self):
+        code, out, err = self.run_cli("--top", "1", "--bytes", stdin="x 日 x\n".encode("utf-8"))
+        self.assertEqual(
+            (code, out, err),
+            (0, "lines: 1\nwords: 3\ncharacters: 6\nbytes: 8\ntop 1 words:\n  x: 2\n", ""),
+        )
+
+    def test_bytes_with_invalid_utf8_file_still_exits_1(self):
+        path = self.write("bad.bin", b"bad \xff byte\n")
+        code, out, err = self.run_cli("--bytes", path)
+        self.assertEqual(
+            (code, out, err), (1, "", f"wordcount: error: {path!r} is not valid UTF-8 text\n")
+        )
+
     def test_output_is_utf8_even_when_stdout_is_latin1(self):
         code, out, err = self.run_cli(
             "--top", "1", stdin="日本 日本 ü\n".encode("utf-8"),
@@ -342,6 +409,11 @@ class CliTests(CliTestCase):
             " ".join(out.split()),
         )
 
+    def test_help_describes_bytes(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--bytes also print the size in bytes", " ".join(out.split()))
+
     def test_version_flag_prints_name_and_version(self):
         code, out, err = self.run_cli("--version")
         self.assertEqual((code, out, err), (0, "wordcount 1.0\n", ""))
@@ -378,7 +450,7 @@ class CliTests(CliTestCase):
                 code, out, err = self.run_cli("--lines-only", stdin=data)
                 self.assertEqual((code, out, err), (0, expected, ""))
 
-    def test_lines_only_is_not_allowed_with_json_or_top(self):
+    def test_lines_only_is_not_allowed_with_json_top_or_bytes(self):
         # The file is missing: if it were read before the check, the error
         # would be "cannot read ..." with no usage line.
         missing = str(self.tmp / "missing.txt")
@@ -387,6 +459,8 @@ class CliTests(CliTestCase):
             (("--json", "--lines-only"), "--json"),
             (("--lines-only", "--top", "1"), "--top"),
             (("--top", "1", "--lines-only"), "--top"),
+            (("--lines-only", "--bytes"), "--bytes"),
+            (("--bytes", "--lines-only"), "--bytes"),
         ):
             with self.subTest(args=args):
                 code, out, err = self.run_cli(*args, missing)
@@ -483,6 +557,34 @@ class SeveralFilesTests(CliTestCase):
                 "top 5 words:\n  ab: 2\n  abc: 2\n",
                 "",
             ),
+        )
+
+    def test_bytes_adds_a_column_after_characters(self):
+        # Like `wc -mc`. 日本 is 2 characters but 6 bytes; the width comes
+        # from the bytes total (23: 2 digits).
+        a = self.write("a.txt", b"hello world\nfoo\n")  # 2 3 16 16
+        b = self.write("b.txt", "日本\n".encode("utf-8"))  # 1 1 3 7
+        code, out, err = self.run_cli(a, b, "--bytes")
+        self.assertEqual(
+            (code, out, err),
+            (0, f" 2  3 16 16 {a}\n 1  1  3  7 {b}\n 3  4 19 23 total\n", ""),
+        )
+
+    def test_bytes_with_json_is_in_every_file_and_the_total(self):
+        a = self.write("a.txt", b"hello world\nfoo\n")
+        b = self.write("b.txt", "日本\n".encode("utf-8"))
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--json", "--bytes", a, missing, b)
+        self.assertEqual((code, err), (2, message))
+        self.assertEqual(
+            json.loads(out),
+            {
+                "files": [
+                    dict(file=a, **counts(2, 3, 16), bytes=16),
+                    dict(file=b, **counts(1, 1, 3), bytes=7),
+                ],
+                "total": dict(counts(3, 4, 19), bytes=23),
+            },
         )
 
     def test_missing_file_exits_2_and_the_other_files_still_count(self):
