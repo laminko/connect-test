@@ -37,6 +37,16 @@ object {"files": [{"file": name, "lines": ...}, ...], "total": {...}}.
 file that cannot be read gets an error message, and the other files
 are still counted; the total is the sum of the files that were read.
 
+--no-total leaves out the total line with two or more files: in the
+text output, in the --lines-only, --words-only and --chars-only output,
+and the "total" line of --csv and --tsv (the header line stays). The
+numbers are then right-aligned to the width of the largest number
+printed. The --top list, of all the files together, still follows the
+last file line. With no line left to print (no file could be read),
+nothing is printed, not even an empty line. With one input there is
+no total line, and --no-total changes nothing. It cannot be used with
+--json, --longest or --unique.
+
 --bytes also prints the size in bytes: the raw bytes read, like `wc -c`
 (a multi-byte character, a byte order mark and the "\\r" of "\\r\\n" all
 count). It is a line "bytes: N" after the characters, a key "bytes"
@@ -229,32 +239,38 @@ def format_text(result, top=0, fields=FIELDS):
     return "\n".join([f"{key}: {result[key]}" for key in fields] + top_lines(result, top))
 
 
-def format_table(rows, total, top=0, fields=FIELDS):
+def format_table(rows, total, top=0, fields=FIELDS, with_total=True):
     """Return one line per file and a total line, like `wc`.
 
     rows is a list of (name, counts). Each line is the counts of `fields`
     (default "lines words characters"; FIELDS_WITH_BYTES adds "bytes"),
     then the name; the numbers are right-aligned to the width of the
-    largest total of those fields, so the columns line up. The top words
-    in total, if present, follow.
+    largest number printed, so the columns line up. That is the largest
+    total, unless with_total is false: then there is no total line (and
+    no line at all when rows is empty). The top words in total, if
+    present, follow.
     """
-    width = len(str(max(total[key] for key in fields)))
+    printed = list(rows)
+    if with_total:
+        printed.append(("total", total))
+    width = len(str(max((counts[key] for _, counts in printed for key in fields), default=0)))
 
     def line(counts, name):
         return " ".join(f"{counts[key]:>{width}}" for key in fields) + f" {name}"
 
-    out = [line(counts, name) for name, counts in rows] + [line(total, "total")]
+    out = [line(counts, name) for name, counts in printed]
     return "\n".join(out + top_lines(total, top))
 
 
-def format_csv(total, fields=FIELDS, rows=None, delimiter=","):
+def format_csv(total, fields=FIELDS, rows=None, delimiter=",", with_total=True):
     """Return the counts of `fields` as CSV lines, starting with a header line.
 
     Without rows (one input), there is one line: the total. rows is a list
     of (name, counts) for two or more files: then the header starts with
-    "file", and there is one line per file, then a line "total". Names are
-    quoted when they need it (the delimiter, a double quote or a line
-    break). delimiter "\\t" gives tab-separated values (--tsv).
+    "file", and there is one line per file, then a line "total" unless
+    with_total is false. Names are quoted when they need it (the
+    delimiter, a double quote or a line break). delimiter "\\t" gives
+    tab-separated values (--tsv).
     """
     out = io.StringIO()
     writer = csv.writer(out, delimiter=delimiter, lineterminator="\n")
@@ -263,7 +279,7 @@ def format_csv(total, fields=FIELDS, rows=None, delimiter=","):
         writer.writerow([total[key] for key in fields])
     else:
         writer.writerow(("file",) + tuple(fields))
-        for name, counts in rows + [("total", total)]:
+        for name, counts in rows + ([("total", total)] if with_total else []):
             writer.writerow([name] + [counts[key] for key in fields])
     return out.getvalue()[:-1]  # print adds the last "\n"
 
@@ -367,6 +383,12 @@ def build_parser():
         help="print only the number of different words, case-insensitive like"
         " the --top words (not with --json, --top, --bytes, --csv, --tsv,"
         " --lines-only, --words-only, --chars-only or --longest)",
+    )
+    parser.add_argument(
+        "--no-total",
+        action="store_true",
+        help="with two or more files, leave out the total line (not with --json,"
+        " --longest or --unique)",
     )
     parser.add_argument(
         "--bytes",
@@ -528,6 +550,15 @@ def main(argv=None):
         ):
             if used:
                 parser.error(f"argument --tsv: not allowed with argument {flag}")
+    if args.no_total:
+        # These have no total line to leave out: the flag would do nothing.
+        for flag, used in (
+            ("--json", args.json),
+            ("--longest", args.longest),
+            ("--unique", args.unique),
+        ):
+            if used:
+                parser.error(f"argument --no-total: not allowed with argument {flag}")
     if args.min_length is not None and not args.top:
         # It changes only the --top list: without --top it would do nothing.
         parser.error("argument --min-length: requires argument --top")
@@ -548,6 +579,7 @@ def main(argv=None):
         return fail("cannot write standard output: it is closed")
     paths = args.files or [None]  # None is standard input
     fields = FIELDS_WITH_BYTES if args.bytes else FIELDS
+    with_total = not args.no_total  # only used with two or more files
     rows, status = [], 0
     total, frequencies = dict.fromkeys(fields, 0), Counter()
     collect_words = args.top > 0 or args.longest or args.unique
@@ -594,22 +626,23 @@ def main(argv=None):
         # One number for all the files together, like the --top list.
         output = str(len(frequencies))
     elif args.lines_only:
-        output = format_table(rows, total, fields=("lines",))
+        output = format_table(rows, total, fields=("lines",), with_total=with_total)
     elif args.words_only:
-        output = format_table(rows, total, fields=("words",))
+        output = format_table(rows, total, fields=("words",), with_total=with_total)
     elif args.chars_only:
-        output = format_table(rows, total, fields=("characters",))
+        output = format_table(rows, total, fields=("characters",), with_total=with_total)
     elif args.json:
         files = [{"file": name, **counts} for name, counts in rows]
         output = json.dumps({"files": files, "total": total})
     elif args.csv:
-        output = format_csv(total, fields, rows)
+        output = format_csv(total, fields, rows, with_total=with_total)
     elif args.tsv:
-        output = format_csv(total, fields, rows, delimiter="\t")
+        output = format_csv(total, fields, rows, delimiter="\t", with_total=with_total)
     else:
-        output = format_table(rows, total, args.top, fields)
-    if output is None:
-        # --longest and no word in the input: print nothing.
+        output = format_table(rows, total, args.top, fields, with_total=with_total)
+    if not output:
+        # --longest and no word in the input (None), or --no-total and no
+        # file could be read (""): print nothing, not even an empty line.
         return status
     try:
         print(output)
