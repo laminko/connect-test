@@ -30,6 +30,7 @@ import sys
 import unicodedata
 from collections import Counter
 
+__version__ = "1.0"
 PROG = "wordcount"
 FIELDS = ("lines", "words", "characters")
 EXIT_ERROR = 1
@@ -133,6 +134,9 @@ def build_parser():
         default=0,
         metavar="N",
         help="also list the N most frequent words (case-insensitive)",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
     )
     return parser
 
