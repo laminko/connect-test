@@ -277,6 +277,44 @@ class CliTests(CliTestCase):
         self.assertTrue(err.startswith("wordcount: error:"), err)
         self.assertIn("not valid UTF-8", err)
 
+    def test_lines_only_prints_just_the_line_count(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--lines-only", path)
+        self.assertEqual((code, out, err), (0, "2\n", ""))
+
+    def test_lines_only_reads_standard_input(self):
+        # Same line rule as without the flag: text after the last "\n" is not a line.
+        for data, expected in ((b"a\nb\nc", "2\n"), (b"", "0\n")):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--lines-only", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_lines_only_is_not_allowed_with_json_or_top(self):
+        path = self.write("a.txt", b"a\n")
+        for args in (
+            ("--lines-only", "--json"),
+            ("--json", "--lines-only"),
+            ("--lines-only", "--top", "1"),
+            ("--top", "1", "--lines-only"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, path)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("argument --lines-only: not allowed with argument", err)
+
+    def test_lines_only_keeps_input_errors(self):
+        code, out, err = self.run_cli("--lines-only", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--lines-only", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
 
 class SeveralFilesTests(CliTestCase):
     """Two or more files: one line per file and a total line, like `wc`."""
