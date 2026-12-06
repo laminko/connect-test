@@ -26,10 +26,16 @@ object {"files": [{"file": name, "lines": ...}, ...], "total": {...}}.
 file that cannot be read gets an error message, and the other files
 are still counted; the total is the sum of the files that were read.
 
+--bytes also prints the size in bytes: the raw bytes read, like `wc -c`
+(a multi-byte character, a byte order mark and the "\\r" of "\\r\\n" all
+count). It is a line "bytes: N" after the characters, a key "bytes"
+after "characters" in --json, and with two or more files a 4th column
+(like `wc -mc`). The input must still be UTF-8.
+
 --lines-only prints only the number of lines, as a bare number (like
 `wc -l < file`). With two or more files it prints, like `wc -l`, one
 line "lines name" per file, then "lines total". It cannot be used with
---json or --top.
+--json, --top or --bytes.
 
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
@@ -53,6 +59,7 @@ from collections import Counter
 __version__ = "1.0"
 PROG = "wordcount"
 FIELDS = ("lines", "words", "characters")
+FIELDS_WITH_BYTES = FIELDS + ("bytes",)
 EXIT_ERROR = 1
 EXIT_USAGE = 2  # also what argparse uses for a bad command line
 
@@ -84,13 +91,14 @@ def top_words(frequencies, n, min_length=1):
     return [{"word": word, "count": number} for word, number in ranked]
 
 
-def tally(stream, collect_words=False):
+def tally(stream, collect_words=False, with_bytes=False):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
-    Return (counts, frequencies): counts is {"lines", "words", "characters"};
-    frequencies is a Counter of the normalized words (see normalize) when
-    collect_words is true, else it is empty. Tokens with no letter or
-    digit count as words but are not in frequencies.
+    Return (counts, frequencies): counts is {"lines", "words", "characters"},
+    plus "bytes" (the raw bytes read) when with_bytes is true. frequencies
+    is a Counter of the normalized words (see normalize) when collect_words
+    is true, else it is empty. Tokens with no letter or digit count as
+    words but are not in frequencies.
 
     The stream is read one line at a time: memory grows with the longest
     line and, with collect_words, with the number of distinct words, but
@@ -98,7 +106,7 @@ def tally(stream, collect_words=False):
     b"\\n", so each line decodes on its own, and no word spans two lines.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
-    lines = words = characters = 0
+    lines = words = characters = size = 0
     frequencies = Counter()
     for raw in stream:
         text = raw.decode("utf-8")
@@ -106,22 +114,26 @@ def tally(stream, collect_words=False):
         lines += text.count("\n")
         words += len(tokens)
         characters += len(text)
+        size += len(raw)
         if collect_words:
             frequencies.update(
                 word for word in map(normalize, tokens) if any(ch.isalnum() for ch in word)
             )
-    return {"lines": lines, "words": words, "characters": characters}, frequencies
+    counts = {"lines": lines, "words": words, "characters": characters}
+    if with_bytes:
+        counts["bytes"] = size
+    return counts, frequencies
 
 
-def count(stream, top=0, min_length=1):
+def count(stream, top=0, min_length=1, with_bytes=False):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
-    When top > 0, the result also has "top": the `top` most frequent
-    words of min_length or more characters (see top_words). See tally
-    for the rules and memory use.
+    With with_bytes, the result also has "bytes" (see tally). When top > 0,
+    it also has "top": the `top` most frequent words of min_length or more
+    characters (see top_words). See tally for the rules and memory use.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
-    result, frequencies = tally(stream, collect_words=top > 0)
+    result, frequencies = tally(stream, collect_words=top > 0, with_bytes=with_bytes)
     if top:
         result["top"] = top_words(frequencies, top, min_length)
     return result
@@ -136,18 +148,19 @@ def top_lines(result, top):
     ]
 
 
-def format_text(result, top=0):
-    """Return the result as "key: value" lines, then the top words if present."""
-    return "\n".join([f"{key}: {result[key]}" for key in FIELDS] + top_lines(result, top))
+def format_text(result, top=0, fields=FIELDS):
+    """Return the `fields` of the result as "key: value" lines, then the top words."""
+    return "\n".join([f"{key}: {result[key]}" for key in fields] + top_lines(result, top))
 
 
 def format_table(rows, total, top=0, fields=FIELDS):
     """Return one line per file and a total line, like `wc`.
 
     rows is a list of (name, counts). Each line is the counts of `fields`
-    (default "lines words characters"), then the name; the numbers are
-    right-aligned to the width of the largest total of those fields, so the
-    columns line up. The top words in total, if present, follow.
+    (default "lines words characters"; FIELDS_WITH_BYTES adds "bytes"),
+    then the name; the numbers are right-aligned to the width of the
+    largest total of those fields, so the columns line up. The top words
+    in total, if present, follow.
     """
     width = len(str(max(total[key] for key in fields)))
 
@@ -193,7 +206,12 @@ def build_parser():
     parser.add_argument(
         "--lines-only",
         action="store_true",
-        help="print only the number of lines (not with --json or --top)",
+        help="print only the number of lines (not with --json, --top or --bytes)",
+    )
+    parser.add_argument(
+        "--bytes",
+        action="store_true",
+        help="also print the size in bytes (like wc -c)",
     )
     parser.add_argument(
         "--top",
@@ -232,7 +250,7 @@ def fail(message, code=EXIT_ERROR):
     return code
 
 
-def tally_source(path, collect_words):
+def tally_source(path, collect_words, with_bytes=False):
     """Tally the file at path, or standard input when path is None.
 
     Return ((counts, frequencies), 0) on success (see tally). On an error,
@@ -244,9 +262,9 @@ def tally_source(path, collect_words):
             # A stream closed by the shell (`<&-`) is None in Python.
             if sys.stdin is None:
                 return None, fail("cannot read standard input: it is closed")
-            return tally(sys.stdin.buffer, collect_words), 0
+            return tally(sys.stdin.buffer, collect_words, with_bytes), 0
         with open(path, "rb") as stream:
-            return tally(stream, collect_words), 0
+            return tally(stream, collect_words, with_bytes), 0
     except OSError as exc:
         # A file that does not exist is a mistake on the command line.
         code = EXIT_USAGE if isinstance(exc, FileNotFoundError) else EXIT_ERROR
@@ -262,7 +280,7 @@ def main(argv=None):
     args = parser.parse_intermixed_args(argv)
     if args.lines_only:
         # argparse has no "A excludes B and C, but B and C go together".
-        for flag, used in (("--json", args.json), ("--top", args.top)):
+        for flag, used in (("--json", args.json), ("--top", args.top), ("--bytes", args.bytes)):
             if used:
                 parser.error(f"argument --lines-only: not allowed with argument {flag}")
     if args.min_length is not None and not args.top:
@@ -272,10 +290,11 @@ def main(argv=None):
     if sys.stdout is None:
         return fail("cannot write standard output: it is closed")
     paths = args.files or [None]  # None is standard input
+    fields = FIELDS_WITH_BYTES if args.bytes else FIELDS
     rows, status = [], 0
-    total, frequencies = dict.fromkeys(FIELDS, 0), Counter()
+    total, frequencies = dict.fromkeys(fields, 0), Counter()
     for path in paths:
-        tallied, code = tally_source(path, collect_words=args.top > 0)
+        tallied, code = tally_source(path, collect_words=args.top > 0, with_bytes=args.bytes)
         if tallied is None:
             # Like `wc`, go on with the other files. The highest status
             # wins: 2 (no such file) over 1 (any other error).
@@ -283,7 +302,7 @@ def main(argv=None):
             continue
         counts, words = tallied
         rows.append((path, counts))
-        for key in FIELDS:
+        for key in fields:
             total[key] += counts[key]
         frequencies.update(words)
     if args.top:
@@ -297,14 +316,14 @@ def main(argv=None):
         elif args.json:
             output = json.dumps(total)
         else:
-            output = format_text(total, args.top)
+            output = format_text(total, args.top, fields)
     elif args.lines_only:
         output = format_table(rows, total, fields=("lines",))
     elif args.json:
         files = [{"file": name, **counts} for name, counts in rows]
         output = json.dumps({"files": files, "total": total})
     else:
-        output = format_table(rows, total, args.top)
+        output = format_table(rows, total, args.top, fields)
     try:
         print(output)
         sys.stdout.flush()
