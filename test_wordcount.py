@@ -292,6 +292,24 @@ class FormatTableTests(unittest.TestCase):
             "   2    3    6 1000 a.txt\n   1    1    3    6 b.txt\n   3    4    9 1006 total",
         )
 
+    def test_without_total_the_width_comes_from_the_largest_file_number(self):
+        # The total (110: 3 digits) is not printed: the width is 2 (60).
+        rows = [("a.txt", counts(5, 3, 60)), ("b.txt", counts(7, 7, 50))]
+        self.assertEqual(
+            wordcount.format_table(rows, counts(12, 10, 110), with_total=False),
+            " 5  3 60 a.txt\n 7  7 50 b.txt",
+        )
+
+    def test_without_total_and_rows_only_the_top_words_are_left(self):
+        # Every file failed: no line at all, or only the top words.
+        self.assertEqual(
+            wordcount.format_table([], counts(0, 0, 0), with_total=False), ""
+        )
+        total = dict(counts(0, 0, 0), top=[])
+        self.assertEqual(
+            wordcount.format_table([], total, top=5, with_total=False), "top 5 words:"
+        )
+
 
 class FormatCsvTests(unittest.TestCase):
     def test_header_line_then_one_line_of_numbers(self):
@@ -311,6 +329,13 @@ class FormatCsvTests(unittest.TestCase):
         self.assertEqual(
             wordcount.format_csv(counts(3, 6, 30), rows=rows),
             "file,lines,words,characters\na.txt,2,3,16\nb b.txt,1,3,14\ntotal,3,6,30",
+        )
+
+    def test_rows_without_total_have_no_total_line(self):
+        rows = [("a.txt", counts(2, 3, 16)), ("b b.txt", counts(1, 3, 14))]
+        self.assertEqual(
+            wordcount.format_csv(counts(3, 6, 30), rows=rows, with_total=False),
+            "file,lines,words,characters\na.txt,2,3,16\nb b.txt,1,3,14",
         )
 
     def test_names_are_quoted_when_they_need_it(self):
@@ -1062,6 +1087,47 @@ class CliTests(CliTestCase):
             "--unique print only the number of different words", " ".join(out.split())
         )
 
+    def test_no_total_changes_nothing_for_one_input(self):
+        # One input has no total line: the output is the same as without it.
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        for args, stdin in (
+            ((path,), b""),
+            ((), b"hello world\nfoo\n"),
+            (("--lines-only", path), b""),
+            (("--csv", path), b""),
+            (("--top", "1", path), b""),
+        ):
+            with self.subTest(args=args):
+                expected = self.run_cli(*args, stdin=stdin)
+                self.assertEqual(expected[0], 0)
+                self.assertEqual(self.run_cli("--no-total", *args, stdin=stdin), expected)
+
+    def test_no_total_is_not_allowed_with_json_longest_or_unique(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for flag in ("--json", "--longest", "--unique"):
+            for args in (("--no-total", flag), (flag, "--no-total")):
+                with self.subTest(args=args):
+                    code, out, err = self.run_cli(*args, missing)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertTrue(err.startswith("usage: wordcount "), err)
+                    self.assertTrue(
+                        err.endswith(
+                            "wordcount: error: argument --no-total:"
+                            f" not allowed with argument {flag}\n"
+                        ),
+                        err,
+                    )
+
+    def test_help_describes_no_total(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--no-total with two or more files, leave out the total line",
+            " ".join(out.split()),
+        )
+
     def test_csv_prints_a_header_line_and_one_line_of_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli("--csv", path)
@@ -1526,6 +1592,60 @@ class SeveralFilesTests(CliTestCase):
             (code, out, err),
             (1, "3\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
         )
+
+    def test_no_total_leaves_out_the_total_line(self):
+        a, b = self.two_files()
+        expected = f" 2  3 16 {a}\n 1  3 14 {b}\n"
+        for args in (("--no-total", a, b), (a, "--no-total", b), (a, b, "--no-total")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_no_total_with_lines_words_or_chars_only(self):
+        # 5 + 7 = 12 lines, but 12 is not printed: the width is 1 digit.
+        a = self.write("a.txt", b"x\n" * 5)
+        b = self.write("b.txt", b"one two\nthree\n" + b"y\n" * 5)
+        for flag, expected in (
+            ("--lines-only", f"5 {a}\n7 {b}\n"),
+            ("--words-only", f"5 {a}\n8 {b}\n"),
+            ("--chars-only", f"10 {a}\n24 {b}\n"),
+        ):
+            with self.subTest(flag=flag):
+                code, out, err = self.run_cli(flag, "--no-total", a, b)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_no_total_with_csv_and_tsv_keeps_the_header(self):
+        a, b = self.two_files()
+        for flag, expected in (
+            ("--csv", f"file,lines,words,characters\n{a},2,3,16\n{b},1,3,14\n"),
+            ("--tsv", f"file\tlines\twords\tcharacters\n{a}\t2\t3\t16\n{b}\t1\t3\t14\n"),
+        ):
+            with self.subTest(flag=flag):
+                code, out, err = self.run_cli(flag, a, b, "--no-total")
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_no_total_with_top_and_bytes(self):
+        # The top words are still of all files. The characters and bytes
+        # totals (10: 2 digits) are not printed: the width is 1 digit.
+        a = self.write("a.txt", b"b a b\n")  # 1 3 6 6
+        b = self.write("b.txt", b"B c\n")  # 1 2 4 4
+        code, out, err = self.run_cli("--top", "2", "--bytes", "--no-total", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (0, f"1 3 6 6 {a}\n1 2 4 4 {b}\ntop 2 words:\n  b: 3\n  a: 1\n", ""),
+        )
+
+    def test_no_total_with_missing_files(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--no-total", a, missing, b)
+        self.assertEqual((code, out, err), (2, f" 2  3 16 {a}\n 1  3 14 {b}\n", message))
+        # No file can be read: nothing at all on stdout, not an empty line.
+        missing2, message2 = self.missing("m2.txt")
+        for args in (("--no-total",), ("--lines-only", "--no-total")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing, missing2)
+                self.assertEqual((code, out, err), (2, "", message + message2))
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
     def test_file_name_that_is_not_utf8_is_printed_as_its_bytes(self):
