@@ -229,5 +229,47 @@ class CliTests(unittest.TestCase):
         self.assertIn("not valid UTF-8", err)
 
 
+@unittest.skipUnless(os.name == "posix", "needs POSIX file descriptors and pipes")
+class ClosedStreamTests(unittest.TestCase):
+    """Closed stdin/stdout (shell `<&-`, `>&-`) and a reader that quits early."""
+
+    def run_with_closed_fd(self, fd, *args):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), *args],
+            stdin=subprocess.DEVNULL if fd != 0 else None,
+            capture_output=True,
+            preexec_fn=lambda: os.close(fd),
+            timeout=30,
+        )
+        return proc.returncode, proc.stderr.decode("utf-8")
+
+    def test_closed_stdin_exits_1_with_message(self):
+        self.assertEqual(
+            self.run_with_closed_fd(0),
+            (1, "wordcount: error: cannot read standard input: it is closed\n"),
+        )
+
+    def test_closed_stdout_exits_1_with_message(self):
+        self.assertEqual(
+            self.run_with_closed_fd(1, os.devnull),
+            (1, "wordcount: error: cannot write standard output: it is closed\n"),
+        )
+
+    def test_broken_pipe_exits_1_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "many.txt"
+            # About 600 KB of output: more than a pipe buffer holds.
+            path.write_text(" ".join(f"w{i}" for i in range(50000)) + "\n")
+            proc = subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--top", "50000", str(path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            proc.stdout.close()  # the reader quits before reading anything
+            err = proc.stderr.read()
+            proc.stderr.close()
+            self.assertEqual((proc.wait(timeout=30), err), (1, b""))
+
+
 if __name__ == "__main__":
     unittest.main()

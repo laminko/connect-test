@@ -21,6 +21,7 @@ import argparse
 import heapq
 import io
 import json
+import os
 import sys
 import unicodedata
 from collections import Counter
@@ -134,24 +135,42 @@ def use_utf8_output():
             stream.reconfigure(encoding="utf-8")
 
 
+def fail(message):
+    """Print "wordcount: error: <message>" to stderr if it is open; return exit code 1."""
+    if sys.stderr is not None:  # print(file=None) would write to stdout instead
+        print(f"{PROG}: error: {message}", file=sys.stderr)
+    return 1
+
+
 def main(argv=None):
     use_utf8_output()
     args = build_parser().parse_args(argv)
+    # A stream closed by the shell (`<&-`, `>&-`) is None in Python.
+    if sys.stdout is None:
+        return fail("cannot write standard output: it is closed")
     source = "standard input" if args.file is None else repr(args.file)
     try:
         if args.file is None:
+            if sys.stdin is None:
+                return fail("cannot read standard input: it is closed")
             result = count(sys.stdin.buffer, args.top)
         else:
             with open(args.file, "rb") as stream:
                 result = count(stream, args.top)
     except OSError as exc:
-        reason = exc.strerror or exc
-        print(f"{PROG}: error: cannot read {source}: {reason}", file=sys.stderr)
-        return 1
+        return fail(f"cannot read {source}: {exc.strerror or exc}")
     except UnicodeDecodeError:
-        print(f"{PROG}: error: {source} is not valid UTF-8 text", file=sys.stderr)
+        return fail(f"{source} is not valid UTF-8 text")
+    try:
+        print(json.dumps(result) if args.json else format_text(result, args.top))
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader closed the pipe early (e.g. `| head -1`). As in the
+        # Python docs (signal module, "Note on SIGPIPE"): point stdout at
+        # devnull so the flush at exit does not fail again, and exit 1.
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
         return 1
-    print(json.dumps(result) if args.json else format_text(result, args.top))
     return 0
 
 
