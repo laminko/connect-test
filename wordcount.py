@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print the line, word and character counts of a text file.
+"""Print the line, word and character counts of a text file or standard input.
 
 Counting follows `wc`:
 - lines: number of newline characters ("\\n"),
@@ -41,9 +41,12 @@ def format_text(result):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="Print the line, word and character counts of a text file.",
+        description="Print the line, word and character counts of a text file"
+        " or, when no file is given, of standard input.",
     )
-    parser.add_argument("file", help="path of a UTF-8 text file")
+    parser.add_argument(
+        "file", nargs="?", help="path of a UTF-8 text file (default: standard input)"
+    )
     parser.add_argument(
         "--json", action="store_true", help="print the result as a JSON object"
     )
@@ -52,15 +55,19 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    source = "standard input" if args.file is None else repr(args.file)
     try:
-        with open(args.file, "rb") as stream:
-            result = count(stream)
+        if args.file is None:
+            result = count(sys.stdin.buffer)
+        else:
+            with open(args.file, "rb") as stream:
+                result = count(stream)
     except OSError as exc:
         reason = exc.strerror or exc
-        print(f"{PROG}: error: cannot read {args.file!r}: {reason}", file=sys.stderr)
+        print(f"{PROG}: error: cannot read {source}: {reason}", file=sys.stderr)
         return 1
     except UnicodeDecodeError:
-        print(f"{PROG}: error: {args.file!r} is not valid UTF-8 text", file=sys.stderr)
+        print(f"{PROG}: error: {source} is not valid UTF-8 text", file=sys.stderr)
         return 1
     print(json.dumps(result) if args.json else format_text(result))
     return 0

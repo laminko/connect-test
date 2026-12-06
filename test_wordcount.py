@@ -99,6 +99,20 @@ class CliTests(unittest.TestCase):
             (code, out, err), (0, '{"lines": 0, "words": 0, "characters": 0}\n', "")
         )
 
+    def test_no_file_reads_standard_input(self):
+        code, out, err = self.run_cli(stdin="héllo wörld\nfoo\n".encode("utf-8"))
+        self.assertEqual((code, out, err), (0, "lines: 2\nwords: 3\ncharacters: 16\n", ""))
+
+    def test_standard_input_with_json(self):
+        code, out, err = self.run_cli("--json", stdin=b"a b c")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), counts(0, 3, 5))
+
+    def test_invalid_utf8_on_standard_input_exits_1(self):
+        code, out, err = self.run_cli(stdin=b"\xff\n")
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "wordcount: error: standard input is not valid UTF-8 text\n")
+
     def test_missing_file_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp / "missing.txt"))
         self.assertEqual((code, out), (1, ""))
