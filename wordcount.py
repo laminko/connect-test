@@ -8,8 +8,9 @@ Counting follows `wc`:
   (like `wc -m` in a UTF-8 locale; "\\r\\n" counts as 2).
 
 --top N lists the N most frequent words. For this list only, words are
-lowercased and Unicode punctuation is stripped from both ends ("The,"
-and "the" are the same word); tokens with no letter or digit (such as
+lowercased and Unicode punctuation and invisible format characters
+(such as a byte order mark) are stripped from both ends ("The," and
+"the" are the same word); tokens with no letter or digit (such as
 "--" or "|") are left out; ties are in alphabetical order.
 """
 
@@ -24,12 +25,18 @@ PROG = "wordcount"
 FIELDS = ("lines", "words", "characters")
 
 
+def _strippable(ch):
+    """True for punctuation (P*) and invisible format characters (Cf, e.g. a BOM)."""
+    category = unicodedata.category(ch)
+    return category.startswith("P") or category == "Cf"
+
+
 def normalize(token):
-    """Lowercase a token and strip Unicode punctuation from both ends."""
+    """Lowercase a token; strip punctuation and format characters from both ends."""
     start, end = 0, len(token)
-    while start < end and unicodedata.category(token[start]).startswith("P"):
+    while start < end and _strippable(token[start]):
         start += 1
-    while end > start and unicodedata.category(token[end - 1]).startswith("P"):
+    while end > start and _strippable(token[end - 1]):
         end -= 1
     return token[start:end].lower()
 
@@ -50,9 +57,10 @@ def count(stream, top=0):
     words (see top_words). Tokens with no letter or digit count as
     words but are not in that list.
 
-    The stream is read one line at a time, so memory use does not grow
-    with the file size. A UTF-8 sequence never contains the byte b"\\n",
-    so each line decodes on its own, and no word spans two lines.
+    The stream is read one line at a time: memory grows with the longest
+    line and, with top > 0, with the number of distinct words, but not
+    with the number of lines. A UTF-8 sequence never contains the byte
+    b"\\n", so each line decodes on its own, and no word spans two lines.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
     lines = words = characters = 0

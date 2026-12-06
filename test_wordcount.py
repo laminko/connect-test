@@ -59,6 +59,11 @@ class CountTests(unittest.TestCase):
             result["top"], [{"word": "the", "count": 3}, {"word": "cat", "count": 2}]
         )
 
+    def test_byte_order_mark_counts_as_character_but_not_in_top_word(self):
+        result = count_bytes(b"\xef\xbb\xbfThe cat saw the dog\n", top=1)
+        self.assertEqual((result["words"], result["characters"]), (5, 21))
+        self.assertEqual(result["top"], [{"word": "the", "count": 2}])
+
     def test_token_without_letter_or_digit_is_a_word_but_not_in_top(self):
         result = count_bytes(b"a -- | === a 42\n", top=5)
         self.assertEqual(result["words"], 6)
@@ -81,6 +86,10 @@ class NormalizeTests(unittest.TestCase):
     def test_strips_unicode_punctuation(self):
         self.assertEqual(wordcount.normalize("«Bonjour»"), "bonjour")
         self.assertEqual(wordcount.normalize("¡Hola!"), "hola")
+
+    def test_strips_format_characters(self):
+        self.assertEqual(wordcount.normalize("\ufeffThe"), "the")
+        self.assertEqual(wordcount.normalize("word\u200b"), "word")
 
     def test_punctuation_only_becomes_empty(self):
         self.assertEqual(wordcount.normalize("--"), "")
@@ -200,6 +209,7 @@ class CliTests(unittest.TestCase):
         path = self.write("bad.bin", b"bad \xff byte\n")
         code, out, err = self.run_cli(path)
         self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith("wordcount: error:"), err)
         self.assertIn("not valid UTF-8", err)
 
 
