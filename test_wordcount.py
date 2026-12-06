@@ -1,6 +1,7 @@
 """Unit tests for wordcount.py. Run: python3 -m unittest -v test_wordcount"""
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -84,6 +85,19 @@ class CliTests(unittest.TestCase):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli(path)
         self.assertEqual((code, out, err), (0, "lines: 2\nwords: 3\ncharacters: 16\n", ""))
+
+    def test_json_flag_prints_json_object(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--json", path)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out), counts(2, 3, 16))
+
+    def test_json_for_empty_file_is_exact(self):
+        path = self.write("empty.txt", b"")
+        code, out, err = self.run_cli(path, "--json")
+        self.assertEqual(
+            (code, out, err), (0, '{"lines": 0, "words": 0, "characters": 0}\n', "")
+        )
 
     def test_missing_file_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp / "missing.txt"))

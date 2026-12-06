@@ -9,6 +9,7 @@ Counting follows `wc`:
 """
 
 import argparse
+import json
 import sys
 
 PROG = "wordcount"
@@ -43,6 +44,9 @@ def build_parser():
         description="Print the line, word and character counts of a text file.",
     )
     parser.add_argument("file", help="path of a UTF-8 text file")
+    parser.add_argument(
+        "--json", action="store_true", help="print the result as a JSON object"
+    )
     return parser
 
 
@@ -58,7 +62,7 @@ def main(argv=None):
     except UnicodeDecodeError:
         print(f"{PROG}: error: {args.file!r} is not valid UTF-8 text", file=sys.stderr)
         return 1
-    print(format_text(result))
+    print(json.dumps(result) if args.json else format_text(result))
     return 0
 
 
