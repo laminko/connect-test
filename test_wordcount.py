@@ -232,6 +232,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("2 for a usage error or a file that does not exist", " ".join(out.split()))
 
+    def test_version_flag_prints_name_and_version(self):
+        code, out, err = self.run_cli("--version")
+        self.assertEqual((code, out, err), (0, "wordcount 1.0\n", ""))
+
+    def test_version_flag_reads_no_input(self):
+        # Invalid UTF-8 on stdin and a missing file would both be errors if read.
+        missing = str(self.tmp / "missing.txt")
+        for args in (("--version",), ("--version", missing), (missing, "--version")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, stdin=b"\xff\n")
+                self.assertEqual((code, out, err), (0, "wordcount 1.0\n", ""))
+
     def test_directory_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp))
         self.assertEqual((code, out), (1, ""))
