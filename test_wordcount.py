@@ -20,8 +20,8 @@ def counts(lines, words, characters):
     return {"lines": lines, "words": words, "characters": characters}
 
 
-def count_bytes(data, top=0, min_length=1, with_bytes=False):
-    return wordcount.count(io.BytesIO(data), top, min_length, with_bytes)
+def count_bytes(data, top=0, min_length=1, with_bytes=False, exclude=frozenset()):
+    return wordcount.count(io.BytesIO(data), top, min_length, with_bytes, exclude)
 
 
 class CountTests(unittest.TestCase):
@@ -78,6 +78,18 @@ class CountTests(unittest.TestCase):
         data = '"It," it is. 日本 Cat cat\n'.encode("utf-8")
         result = count_bytes(data, top=5, min_length=3)
         self.assertEqual(result["top"], [{"word": "cat", "count": 2}])
+        # The counts do not change.
+        self.assertEqual(
+            {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
+        )
+
+    def test_exclude_leaves_out_normalized_words_but_not_their_counts(self):
+        # '"The,"' and "THE" are the word "the": all 3 are left out.
+        data = b'"The," cat THE the dog cat\n'
+        result = count_bytes(data, top=5, exclude=frozenset({"the"}))
+        self.assertEqual(
+            result["top"], [{"word": "cat", "count": 2}, {"word": "dog", "count": 1}]
+        )
         # The counts do not change.
         self.assertEqual(
             {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
@@ -146,6 +158,40 @@ class TopWordsTests(unittest.TestCase):
             wordcount.top_words(frequencies, 2, min_length=3),
             [{"word": "the", "count": 3}, {"word": "cat", "count": 1}],
         )
+
+    def test_exclude_leaves_out_words_before_the_top_n_are_selected(self):
+        frequencies = Counter({"the": 5, "and": 4, "cat": 3, "dog": 2, "end": 1})
+        self.assertEqual(
+            wordcount.top_words(frequencies, 2, exclude=frozenset({"the", "and"})),
+            [{"word": "cat", "count": 3}, {"word": "dog", "count": 2}],
+        )
+
+    def test_exclude_and_min_length_both_apply(self):
+        frequencies = Counter({"a": 5, "the": 4, "cat": 3, "dog": 2})
+        self.assertEqual(
+            wordcount.top_words(frequencies, 5, min_length=2, exclude=frozenset({"the"})),
+            [{"word": "cat", "count": 3}, {"word": "dog", "count": 2}],
+        )
+
+
+class WordListTests(unittest.TestCase):
+    def test_splits_on_commas_and_normalizes_each_word(self):
+        self.assertEqual(
+            wordcount.word_list('The, "and" ,a.,THE'), frozenset({"the", "and", "a"})
+        )
+
+    def test_keeps_inner_punctuation_like_the_top_words(self):
+        self.assertEqual(wordcount.word_list("don't,e-mail"), frozenset({"don't", "e-mail"}))
+
+    def test_rejects_an_item_that_is_not_one_word(self):
+        for value in ("", " ", "a,", ",a", "a,,b", "a b", "--", "a,…"):
+            with self.subTest(value=value):
+                with self.assertRaises(wordcount.argparse.ArgumentTypeError) as caught:
+                    wordcount.word_list(value)
+                self.assertEqual(
+                    str(caught.exception),
+                    f"must be a comma-separated list of words, got {value!r}",
+                )
 
 
 class FormatTextTests(unittest.TestCase):
@@ -334,6 +380,58 @@ class CliTests(CliTestCase):
                     err,
                 )
 
+    def test_top_with_exclude_text_output(self):
+        # Case and edge punctuation do not matter, in the list or in the text.
+        code, out, err = self.run_cli(
+            "--top", "2", "--exclude", "The, AND", stdin=b"the cat and the dog. And cat\n"
+        )
+        self.assertEqual(
+            (code, out, err),
+            (0, "lines: 1\nwords: 7\ncharacters: 29\ntop 2 words:\n  cat: 2\n  dog: 1\n", ""),
+        )
+
+    def test_exclude_can_be_repeated_and_combined_with_min_length_and_json(self):
+        code, out, err = self.run_cli(
+            "--json", "--exclude", "the", "--top", "5", "--exclude=dog,cow",
+            "--min-length", "2", stdin=b"a a the the dog cat cat cow end\n",
+        )
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                '{"lines": 1, "words": 9, "characters": 32,'
+                ' "top": [{"word": "cat", "count": 2}, {"word": "end", "count": 1}]}\n',
+                "",
+            ),
+        )
+
+    def test_exclude_must_be_a_list_of_words(self):
+        for value in ("", "a,,b", "the,", "--"):
+            with self.subTest(value=value):
+                code, out, err = self.run_cli("--top", "1", f"--exclude={value}")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(
+                    f"argument --exclude: must be a comma-separated list of words, got {value!r}",
+                    err,
+                )
+
+    def test_exclude_is_not_allowed_without_top(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args in (
+            ("--exclude", "the"),
+            ("--exclude", "the", "--json"),
+            ("--exclude", "the", "--min-length", "3"),
+            ("--lines-only", "--exclude", "the"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertIn("wordcount: error: argument --", err)
+                self.assertTrue(err.endswith("requires argument --top\n"), err)
+
     def test_bytes_text_output(self):
         # "é" and each of 日本語 are more than 1 byte: 10 characters, 17 bytes.
         path = self.write("a.txt", "héllo 日本語\n".encode("utf-8"))
@@ -406,6 +504,14 @@ class CliTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn(
             "--min-length N with --top, leave out words shorter than N characters",
+            " ".join(out.split()),
+        )
+
+    def test_help_describes_exclude(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--exclude WORDS with --top, leave out these words (comma-separated,",
             " ".join(out.split()),
         )
 
@@ -555,6 +661,20 @@ class SeveralFilesTests(CliTestCase):
                 0,
                 f" 1  3  9 {a}\n 1  4 11 {b}\n 2  7 20 total\n"
                 "top 5 words:\n  ab: 2\n  abc: 2\n",
+                "",
+            ),
+        )
+
+    def test_exclude_applies_to_the_top_words_of_all_files(self):
+        a = self.write("a.txt", b"the x y\n")
+        b = self.write("b.txt", b"The x\n")
+        code, out, err = self.run_cli("--top", "5", "--exclude", "the", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                f" 1  3  8 {a}\n 1  2  6 {b}\n 2  5 14 total\n"
+                "top 5 words:\n  x: 2\n  y: 1\n",
                 "",
             ),
         )

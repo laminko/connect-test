@@ -17,6 +17,13 @@ characters, counted after that normalization ("It," has 2). The short
 words are left out first, so --top still lists up to its full number
 of words. --min-length does not change the counts, and it cannot be
 used without --top.
+--exclude WORDS leaves out of this list the words of WORDS, a
+comma-separated list ("the,a,and"). Each word is normalized the same
+way, so "The" or "the," leaves out "the"; spaces around a word are
+ignored. Each word needs a letter or digit ("a,,b" is an error). The
+option can be repeated, and the lists add up. Like --min-length, the
+words are left out first, it does not change the counts, and it cannot
+be used without --top.
 
 With two or more files, like `wc`, each file gets one line
 "lines words characters name", then a line "... total"; the numbers
@@ -80,13 +87,18 @@ def normalize(token):
     return token[start:end].lower()
 
 
-def top_words(frequencies, n, min_length=1):
+def top_words(frequencies, n, min_length=1, exclude=frozenset()):
     """Return the n most frequent words as [{"word": w, "count": c}, ...].
 
-    Words shorter than min_length characters are left out before the n are
+    Words shorter than min_length characters, and the words in exclude
+    (normalized words, see normalize), are left out before the n are
     selected. Higher counts come first; equal counts are in alphabetical order.
     """
-    kept = (item for item in frequencies.items() if len(item[0]) >= min_length)
+    kept = (
+        (word, number)
+        for word, number in frequencies.items()
+        if len(word) >= min_length and word not in exclude
+    )
     ranked = heapq.nsmallest(n, kept, key=lambda item: (-item[1], item[0]))
     return [{"word": word, "count": number} for word, number in ranked]
 
@@ -125,17 +137,18 @@ def tally(stream, collect_words=False, with_bytes=False):
     return counts, frequencies
 
 
-def count(stream, top=0, min_length=1, with_bytes=False):
+def count(stream, top=0, min_length=1, with_bytes=False, exclude=frozenset()):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
     With with_bytes, the result also has "bytes" (see tally). When top > 0,
     it also has "top": the `top` most frequent words of min_length or more
-    characters (see top_words). See tally for the rules and memory use.
+    characters that are not in exclude (see top_words). See tally for the
+    rules and memory use.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
     result, frequencies = tally(stream, collect_words=top > 0, with_bytes=with_bytes)
     if top:
-        result["top"] = top_words(frequencies, top, min_length)
+        result["top"] = top_words(frequencies, top, min_length, exclude)
     return result
 
 
@@ -182,6 +195,24 @@ def positive_int(value):
     return number
 
 
+def word_list(value):
+    """argparse type: comma-separated words, as a frozenset of normalized words.
+
+    Spaces around a word are ignored. Each word must be one token that
+    still has a letter or digit once normalized, like the --top words.
+    """
+    words = set()
+    for item in value.split(","):
+        tokens = item.split()
+        word = normalize(tokens[0]) if len(tokens) == 1 else ""
+        if not any(ch.isalnum() for ch in word):
+            raise argparse.ArgumentTypeError(
+                f"must be a comma-separated list of words, got {value!r}"
+            )
+        words.add(word)
+    return frozenset(words)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         prog=PROG,
@@ -225,6 +256,14 @@ def build_parser():
         type=positive_int,
         metavar="N",
         help="with --top, leave out words shorter than N characters",
+    )
+    parser.add_argument(
+        "--exclude",
+        type=word_list,
+        action="append",
+        metavar="WORDS",
+        help="with --top, leave out these words (comma-separated, case-insensitive;"
+        " can be repeated)",
     )
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
@@ -286,6 +325,9 @@ def main(argv=None):
     if args.min_length is not None and not args.top:
         # It changes only the --top list: without --top it would do nothing.
         parser.error("argument --min-length: requires argument --top")
+    if args.exclude is not None and not args.top:
+        parser.error("argument --exclude: requires argument --top")
+    exclude = frozenset().union(*args.exclude or ())
     # A stream closed by the shell (`>&-`) is None in Python.
     if sys.stdout is None:
         return fail("cannot write standard output: it is closed")
@@ -306,7 +348,7 @@ def main(argv=None):
             total[key] += counts[key]
         frequencies.update(words)
     if args.top:
-        total["top"] = top_words(frequencies, args.top, args.min_length or 1)
+        total["top"] = top_words(frequencies, args.top, args.min_length or 1, exclude)
     if len(paths) == 1:
         # One input: print its result (the total) or nothing on an error.
         if status:
