@@ -20,8 +20,10 @@ def counts(lines, words, characters):
     return {"lines": lines, "words": words, "characters": characters}
 
 
-def count_bytes(data, top=0, min_length=1, with_bytes=False, exclude=frozenset()):
-    return wordcount.count(io.BytesIO(data), top, min_length, with_bytes, exclude)
+def count_bytes(
+    data, top=0, min_length=1, with_bytes=False, exclude=frozenset(), max_length=None
+):
+    return wordcount.count(io.BytesIO(data), top, min_length, with_bytes, exclude, max_length)
 
 
 class CountTests(unittest.TestCase):
@@ -78,6 +80,19 @@ class CountTests(unittest.TestCase):
         data = '"It," it is. 日本 Cat cat\n'.encode("utf-8")
         result = count_bytes(data, top=5, min_length=3)
         self.assertEqual(result["top"], [{"word": "cat", "count": 2}])
+        # The counts do not change.
+        self.assertEqual(
+            {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
+        )
+
+    def test_max_length_is_the_length_of_the_normalized_word_in_characters(self):
+        # '"Cats,"' is 7 characters, but its word "cats" is 4: kept.
+        # "日本語" is 9 bytes, but 3 characters: kept. "house" has 5: left out.
+        data = '"Cats," cats 日本語 house house\n'.encode("utf-8")
+        result = count_bytes(data, top=5, max_length=4)
+        self.assertEqual(
+            result["top"], [{"word": "cats", "count": 2}, {"word": "日本語", "count": 1}]
+        )
         # The counts do not change.
         self.assertEqual(
             {key: result[key] for key in wordcount.FIELDS}, count_bytes(data)
@@ -163,6 +178,25 @@ class TopWordsTests(unittest.TestCase):
         frequencies = Counter({"the": 5, "and": 4, "cat": 3, "dog": 2, "end": 1})
         self.assertEqual(
             wordcount.top_words(frequencies, 2, exclude=frozenset({"the", "and"})),
+            [{"word": "cat", "count": 3}, {"word": "dog", "count": 2}],
+        )
+
+    def test_max_length_leaves_out_longer_words_before_the_top_n_are_selected(self):
+        # "elephant" and "house" are the most frequent, but too long: the 2
+        # places go to the most frequent words of 4 or fewer characters.
+        frequencies = Counter({"elephant": 5, "house": 4, "cat": 3, "tree": 3, "a": 1})
+        self.assertEqual(
+            wordcount.top_words(frequencies, 2, max_length=4),
+            [{"word": "cat", "count": 3}, {"word": "tree", "count": 3}],
+        )
+
+    def test_min_length_max_length_and_exclude_all_apply(self):
+        # min_length == max_length keeps the words of exactly that length.
+        frequencies = Counter({"a": 5, "the": 4, "cat": 3, "dog": 2, "house": 6})
+        self.assertEqual(
+            wordcount.top_words(
+                frequencies, 5, min_length=3, exclude=frozenset({"the"}), max_length=3
+            ),
             [{"word": "cat", "count": 3}, {"word": "dog", "count": 2}],
         )
 
@@ -408,6 +442,86 @@ class CliTests(CliTestCase):
                     err,
                 )
 
+    def test_top_with_max_length_text_output(self):
+        code, out, err = self.run_cli(
+            "--top", "3", "--max-length", "5", stdin=b"a an the cat house elephant house\n"
+        )
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                "lines: 1\nwords: 7\ncharacters: 34\n"
+                "top 3 words:\n  house: 2\n  a: 1\n  an: 1\n",
+                "",
+            ),
+        )
+
+    def test_top_with_min_length_max_length_and_json(self):
+        code, out, err = self.run_cli(
+            "--json", "--top", "5", "--min-length", "2", "--max-length", "3",
+            stdin=b"a an the cat house elephant house\n",
+        )
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                '{"lines": 1, "words": 7, "characters": 34, "top": ['
+                '{"word": "an", "count": 1}, {"word": "cat", "count": 1},'
+                ' {"word": "the", "count": 1}]}\n',
+                "",
+            ),
+        )
+
+    def test_max_length_must_be_a_positive_integer(self):
+        for value in ("0", "-1", "abc"):
+            with self.subTest(value=value):
+                code, out, err = self.run_cli("--top", "1", "--max-length", value)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(
+                    f"argument --max-length: must be a positive integer, got {value!r}", err
+                )
+
+    def test_max_length_is_not_allowed_without_top(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args in (
+            ("--max-length", "3"),
+            ("--max-length", "3", "--json"),
+            ("--lines-only", "--max-length", "3"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --max-length: requires argument --top\n"
+                    ),
+                    err,
+                )
+
+    def test_max_length_must_be_at_least_min_length(self):
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli(
+            "--top", "1", "--min-length", "4", "--max-length", "3", missing
+        )
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.startswith("usage: wordcount "), err)
+        self.assertTrue(
+            err.endswith(
+                "wordcount: error: argument --max-length: must be at least"
+                " --min-length (4), got 3\n"
+            ),
+            err,
+        )
+        # Equal is allowed: the words of exactly that length.
+        code, out, err = self.run_cli(
+            "--top", "5", "--min-length", "3", "--max-length", "3", stdin=b"a cat dog house\n"
+        )
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(out.endswith("top 5 words:\n  cat: 1\n  dog: 1\n"), out)
+
     def test_top_with_exclude_text_output(self):
         # Case and edge punctuation do not matter, in the list or in the text.
         code, out, err = self.run_cli(
@@ -538,6 +652,14 @@ class CliTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn(
             "--min-length N with --top, leave out words shorter than N characters",
+            " ".join(out.split()),
+        )
+
+    def test_help_describes_max_length(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--max-length N with --top, leave out words longer than N characters",
             " ".join(out.split()),
         )
 
@@ -791,6 +913,20 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(
             json.loads(out)["total"], dict(counts(2, 3, 6), top=[{"word": "x", "count": 2}])
+        )
+
+    def test_max_length_applies_to_the_top_words_of_all_files(self):
+        a = self.write("a.txt", b"x abc abcd\n")
+        b = self.write("b.txt", b"ABCD abc x x\n")
+        code, out, err = self.run_cli("--top", "5", "--max-length", "3", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (
+                0,
+                f" 1  3 11 {a}\n 1  4 13 {b}\n 2  7 24 total\n"
+                "top 5 words:\n  x: 3\n  abc: 2\n",
+                "",
+            ),
         )
 
     def test_min_length_applies_to_the_top_words_of_all_files(self):

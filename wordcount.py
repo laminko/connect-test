@@ -17,6 +17,10 @@ characters, counted after that normalization ("It," has 2). The short
 words are left out first, so --top still lists up to its full number
 of words. --min-length does not change the counts, and it cannot be
 used without --top.
+--max-length N leaves out of this list the words longer than N
+characters, counted the same way. Like --min-length, the words are
+left out first, it does not change the counts, and it cannot be used
+without --top. It cannot be smaller than --min-length.
 --exclude WORDS leaves out of this list the words of WORDS, a
 comma-separated list ("the,a,and"). Each word is normalized the same
 way, so "The" or "the," leaves out "the"; spaces around a word are
@@ -101,17 +105,20 @@ def normalize(token):
     return token[start:end].lower()
 
 
-def top_words(frequencies, n, min_length=1, exclude=frozenset()):
+def top_words(frequencies, n, min_length=1, exclude=frozenset(), max_length=None):
     """Return the n most frequent words as [{"word": w, "count": c}, ...].
 
-    Words shorter than min_length characters, and the words in exclude
-    (normalized words, see normalize), are left out before the n are
-    selected. Higher counts come first; equal counts are in alphabetical order.
+    Words shorter than min_length characters, words longer than max_length
+    characters (when it is not None), and the words in exclude (normalized
+    words, see normalize), are left out before the n are selected. Higher
+    counts come first; equal counts are in alphabetical order.
     """
     kept = (
         (word, number)
         for word, number in frequencies.items()
-        if len(word) >= min_length and word not in exclude
+        if len(word) >= min_length
+        and (max_length is None or len(word) <= max_length)
+        and word not in exclude
     )
     ranked = heapq.nsmallest(n, kept, key=lambda item: (-item[1], item[0]))
     return [{"word": word, "count": number} for word, number in ranked]
@@ -151,18 +158,20 @@ def tally(stream, collect_words=False, with_bytes=False):
     return counts, frequencies
 
 
-def count(stream, top=0, min_length=1, with_bytes=False, exclude=frozenset()):
+def count(
+    stream, top=0, min_length=1, with_bytes=False, exclude=frozenset(), max_length=None
+):
     """Count lines, words and characters in a binary stream of UTF-8 text.
 
     With with_bytes, the result also has "bytes" (see tally). When top > 0,
-    it also has "top": the `top` most frequent words of min_length or more
-    characters that are not in exclude (see top_words). See tally for the
-    rules and memory use.
+    it also has "top": the `top` most frequent words of min_length to
+    max_length characters that are not in exclude (see top_words). See
+    tally for the rules and memory use.
     Raises UnicodeDecodeError when the input is not valid UTF-8.
     """
     result, frequencies = tally(stream, collect_words=top > 0, with_bytes=with_bytes)
     if top:
-        result["top"] = top_words(frequencies, top, min_length, exclude)
+        result["top"] = top_words(frequencies, top, min_length, exclude, max_length)
     return result
 
 
@@ -311,6 +320,12 @@ def build_parser():
         help="with --top, leave out words shorter than N characters",
     )
     parser.add_argument(
+        "--max-length",
+        type=positive_int,
+        metavar="N",
+        help="with --top, leave out words longer than N characters",
+    )
+    parser.add_argument(
         "--exclude",
         type=word_list,
         action="append",
@@ -397,6 +412,15 @@ def main(argv=None):
     if args.min_length is not None and not args.top:
         # It changes only the --top list: without --top it would do nothing.
         parser.error("argument --min-length: requires argument --top")
+    if args.max_length is not None and not args.top:
+        parser.error("argument --max-length: requires argument --top")
+    min_length = args.min_length or 1
+    if args.max_length is not None and args.max_length < min_length:
+        # No word could be both: the list would always be empty.
+        parser.error(
+            f"argument --max-length: must be at least --min-length ({min_length}),"
+            f" got {args.max_length}"
+        )
     if args.exclude is not None and not args.top:
         parser.error("argument --exclude: requires argument --top")
     exclude = frozenset().union(*args.exclude or ())
@@ -420,7 +444,7 @@ def main(argv=None):
             total[key] += counts[key]
         frequencies.update(words)
     if args.top:
-        total["top"] = top_words(frequencies, args.top, args.min_length or 1, exclude)
+        total["top"] = top_words(frequencies, args.top, min_length, exclude, args.max_length)
     if len(paths) == 1:
         # One input: print its result (the total) or nothing on an error.
         if status:
