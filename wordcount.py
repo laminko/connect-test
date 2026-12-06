@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Print the line, word and character counts of a text file or standard input.
+
+Counting follows `wc`:
+- lines: number of newline characters ("\\n"),
+- words: runs of non-whitespace characters,
+- characters: Unicode code points of the UTF-8 decoded text
+  (like `wc -m` in a UTF-8 locale; "\\r\\n" counts as 2).
+
+--top N lists the N most frequent words. For this list only, words are
+lowercased and Unicode punctuation and invisible format characters
+(such as a byte order mark) are stripped from both ends ("The," and
+"the" are the same word); tokens with no letter or digit (such as
+"--" or "|") are left out; ties are in alphabetical order.
+
+Output is always UTF-8, the same encoding as the input, whatever the
+locale or PYTHONIOENCODING says.
+"""
+
+import argparse
+import heapq
+import io
+import json
+import sys
+import unicodedata
+from collections import Counter
+
+PROG = "wordcount"
+FIELDS = ("lines", "words", "characters")
+
+
+def _strippable(ch):
+    """True for punctuation (P*) and invisible format characters (Cf, e.g. a BOM)."""
+    category = unicodedata.category(ch)
+    return category.startswith("P") or category == "Cf"
+
+
+def normalize(token):
+    """Lowercase a token; strip punctuation and format characters from both ends."""
+    start, end = 0, len(token)
+    while start < end and _strippable(token[start]):
+        start += 1
+    while end > start and _strippable(token[end - 1]):
+        end -= 1
+    return token[start:end].lower()
+
+
+def top_words(frequencies, n):
+    """Return the n most frequent words as [{"word": w, "count": c}, ...].
+
+    Higher counts come first; equal counts are in alphabetical order.
+    """
+    ranked = heapq.nsmallest(n, frequencies.items(), key=lambda item: (-item[1], item[0]))
+    return [{"word": word, "count": number} for word, number in ranked]
+
+
+def count(stream, top=0):
+    """Count lines, words and characters in a binary stream of UTF-8 text.
+
+    When top > 0, the result also has "top": the `top` most frequent
+    words (see top_words). Tokens with no letter or digit count as
+    words but are not in that list.
+
+    The stream is read one line at a time: memory grows with the longest
+    line and, with top > 0, with the number of distinct words, but not
+    with the number of lines. A UTF-8 sequence never contains the byte
+    b"\\n", so each line decodes on its own, and no word spans two lines.
+    Raises UnicodeDecodeError when the input is not valid UTF-8.
+    """
+    lines = words = characters = 0
+    frequencies = Counter()
+    for raw in stream:
+        text = raw.decode("utf-8")
+        tokens = text.split()
+        lines += text.count("\n")
+        words += len(tokens)
+        characters += len(text)
+        if top:
+            frequencies.update(
+                word for word in map(normalize, tokens) if any(ch.isalnum() for ch in word)
+            )
+    result = {"lines": lines, "words": words, "characters": characters}
+    if top:
+        result["top"] = top_words(frequencies, top)
+    return result
+
+
+def format_text(result, top=0):
+    """Return the result as "key: value" lines, then the top words if present."""
+    out = [f"{key}: {result[key]}" for key in FIELDS]
+    if "top" in result:
+        out.append(f"top {top} words:")
+        out.extend(f"  {item['word']}: {item['count']}" for item in result["top"])
+    return "\n".join(out)
+
+
+def positive_int(value):
+    """argparse type: an integer of 1 or more."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {value!r}")
+    return number
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog=PROG,
+        description="Print the line, word and character counts of a text file"
+        " or, when no file is given, of standard input.",
+    )
+    parser.add_argument(
+        "file", nargs="?", help="path of a UTF-8 text file (default: standard input)"
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="print the result as a JSON object"
+    )
+    parser.add_argument(
+        "--top",
+        type=positive_int,
+        default=0,
+        metavar="N",
+        help="also list the N most frequent words (case-insensitive)",
+    )
+    return parser
+
+
+def use_utf8_output():
+    """Write stdout and stderr as UTF-8, also on a non-UTF-8 locale (e.g. Latin-1)."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+
+
+def main(argv=None):
+    use_utf8_output()
+    args = build_parser().parse_args(argv)
+    source = "standard input" if args.file is None else repr(args.file)
+    try:
+        if args.file is None:
+            result = count(sys.stdin.buffer, args.top)
+        else:
+            with open(args.file, "rb") as stream:
+                result = count(stream, args.top)
+    except OSError as exc:
+        reason = exc.strerror or exc
+        print(f"{PROG}: error: cannot read {source}: {reason}", file=sys.stderr)
+        return 1
+    except UnicodeDecodeError:
+        print(f"{PROG}: error: {source} is not valid UTF-8 text", file=sys.stderr)
+        return 1
+    print(json.dumps(result) if args.json else format_text(result, args.top))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
