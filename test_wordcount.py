@@ -228,6 +228,19 @@ class WordListTests(unittest.TestCase):
                 )
 
 
+class LongestWordTests(unittest.TestCase):
+    def test_returns_the_longest_word(self):
+        self.assertEqual(wordcount.longest_word(Counter(["ab", "abcd", "abc"])), "abcd")
+
+    def test_a_tie_goes_to_the_word_seen_first(self):
+        # Not the most frequent one, not the first in alphabetical order.
+        frequencies = Counter({"xyz": 1, "abc": 5})
+        self.assertEqual(wordcount.longest_word(frequencies), "xyz")
+
+    def test_no_word_returns_none(self):
+        self.assertIsNone(wordcount.longest_word(Counter()))
+
+
 class FormatTextTests(unittest.TestCase):
     def test_one_field_per_line(self):
         self.assertEqual(
@@ -903,6 +916,78 @@ class CliTests(CliTestCase):
             "--chars-only print only the number of characters", " ".join(out.split())
         )
 
+    def test_longest_prints_just_the_longest_word(self):
+        path = self.write("a.txt", b"The quick, brown fox jumps.\nWONDERFUL!\n")
+        code, out, err = self.run_cli("--longest", path)
+        self.assertEqual((code, out, err), (0, "wonderful\n", ""))
+
+    def test_longest_reads_standard_input(self):
+        # Words are normalized like the --top words; the length is in
+        # characters, not bytes; a tie goes to the first word.
+        for data, expected in (
+            (b"abc xyz\n", "abc\n"),
+            (b"xyz abc\n", "xyz\n"),
+            (b'"Hello," said ME.\n', "hello\n"),
+            ("\ufeffcaf\u00e9 abcde\n".encode("utf-8"), "abcde\n"),
+            # 3 characters (9 bytes) are shorter than 4 characters.
+            ("\u65e5\u672c\u8a9e abcd\n".encode("utf-8"), "abcd\n"),
+            (b"don't -------- e-mail", "e-mail\n"),
+        ):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--longest", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_longest_prints_nothing_without_a_word(self):
+        for data in (b"", b"\n\n", b"-- |\n", "\u2014 \u2026".encode("utf-8")):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--longest", stdin=data)
+                self.assertEqual((code, out, err), (0, "", ""))
+
+    def test_longest_is_not_allowed_with_json_top_bytes_csv_tsv_or_only_flags(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for other, flag in (
+            (("--json",), "--json"),
+            (("--top", "1"), "--top"),
+            (("--bytes",), "--bytes"),
+            (("--csv",), "--csv"),
+            (("--tsv",), "--tsv"),
+            (("--lines-only",), "--lines-only"),
+            (("--words-only",), "--words-only"),
+            (("--chars-only",), "--chars-only"),
+        ):
+            for args in (("--longest",) + other, other + ("--longest",)):
+                with self.subTest(args=args):
+                    code, out, err = self.run_cli(*args, missing)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertTrue(err.startswith("usage: wordcount "), err)
+                    self.assertTrue(
+                        err.endswith(
+                            "wordcount: error: argument --longest:"
+                            f" not allowed with argument {flag}\n"
+                        ),
+                        err,
+                    )
+
+    def test_longest_keeps_input_errors(self):
+        code, out, err = self.run_cli("--longest", stdin=b"word \xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--longest", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_help_describes_longest(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--longest print only the longest word", " ".join(out.split()))
+
     def test_csv_prints_a_header_line_and_one_line_of_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli("--csv", path)
@@ -1314,6 +1399,32 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual(
             (code, out, err),
             (1, f"16 {a}\n16 total\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
+        )
+
+    def test_longest_prints_one_word_for_all_files(self):
+        a = self.write("a.txt", b"alpha\n")
+        b = self.write("b.txt", b"omega gamma\n")
+        c = self.write("c.txt", b"Wonderful.\n")
+        for args, expected in (
+            (("--longest", a, b), "alpha\n"),  # a tie: the first file wins
+            ((b, "--longest", a), "omega\n"),
+            ((a, b, c, "--longest"), "wonderful\n"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_longest_missing_or_invalid_file_and_the_other_files_still_count(self):
+        a, _ = self.two_files()
+        c = self.write("c.txt", b"elephants\n")
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--longest", a, missing, c)
+        self.assertEqual((code, out, err), (2, "elephants\n", message))
+        bad = self.write("bad.bin", b"enormous \xff byte\n")
+        code, out, err = self.run_cli("--longest", bad, a)
+        self.assertEqual(
+            (code, out, err),
+            (1, "hello\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
         )
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")

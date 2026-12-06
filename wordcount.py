@@ -75,6 +75,15 @@ double quote or a line break is put in double quotes, and each double
 quote in it is doubled; other names, also with commas, are not quoted.
 It cannot be used with --json, --top, --csv or --lines-only.
 
+--longest prints only the longest word, as a bare word on one line. A
+word is normalized like the --top words ("WONDERFUL!" is "wonderful"),
+tokens with no letter or digit are left out, and the length is the
+number of characters after that. On a tie, the word that comes first in
+the input wins. With no word in the input, nothing is printed. With two
+or more files, it prints one word for all the files together, like the
+--top list. It cannot be used with --json, --top, --bytes, --csv,
+--tsv, --lines-only, --words-only or --chars-only.
+
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
 is not UTF-8 is printed as its original bytes; --json escapes each
@@ -136,6 +145,15 @@ def top_words(frequencies, n, min_length=1, exclude=frozenset(), max_length=None
     )
     ranked = heapq.nsmallest(n, kept, key=lambda item: (-item[1], item[0]))
     return [{"word": word, "count": number} for word, number in ranked]
+
+
+def longest_word(frequencies):
+    """Return the longest word of frequencies (see tally), or None if it is empty.
+
+    Length is in characters. On a tie, the word counted first wins: a
+    Counter keeps the order in which its words were first seen.
+    """
+    return max(frequencies, key=len, default=None)
 
 
 def tally(stream, collect_words=False, with_bytes=False):
@@ -329,6 +347,13 @@ def build_parser():
         " --bytes, --csv, --tsv, --lines-only or --words-only)",
     )
     parser.add_argument(
+        "--longest",
+        action="store_true",
+        help="print only the longest word, lowercased like the --top words (not"
+        " with --json, --top, --bytes, --csv, --tsv, --lines-only, --words-only"
+        " or --chars-only)",
+    )
+    parser.add_argument(
         "--bytes",
         action="store_true",
         help="also print the size in bytes (like wc -c)",
@@ -440,6 +465,20 @@ def main(argv=None):
         ):
             if used:
                 parser.error(f"argument --chars-only: not allowed with argument {flag}")
+    if args.longest:
+        # It prints one word: no room for counts or another output format.
+        for flag, used in (
+            ("--json", args.json),
+            ("--top", args.top),
+            ("--bytes", args.bytes),
+            ("--csv", args.csv),
+            ("--tsv", args.tsv),
+            ("--lines-only", args.lines_only),
+            ("--words-only", args.words_only),
+            ("--chars-only", args.chars_only),
+        ):
+            if used:
+                parser.error(f"argument --longest: not allowed with argument {flag}")
     if args.csv:
         # A CSV line has one value per column: no room for the --top list.
         for flag, used in (
@@ -481,8 +520,9 @@ def main(argv=None):
     fields = FIELDS_WITH_BYTES if args.bytes else FIELDS
     rows, status = [], 0
     total, frequencies = dict.fromkeys(fields, 0), Counter()
+    collect_words = args.top > 0 or args.longest
     for path in paths:
-        tallied, code = tally_source(path, collect_words=args.top > 0, with_bytes=args.bytes)
+        tallied, code = tally_source(path, collect_words, with_bytes=args.bytes)
         if tallied is None:
             # Like `wc`, go on with the other files. The highest status
             # wins: 2 (no such file) over 1 (any other error).
@@ -499,7 +539,9 @@ def main(argv=None):
         # One input: print its result (the total) or nothing on an error.
         if status:
             return status
-        if args.lines_only:
+        if args.longest:
+            output = longest_word(frequencies)
+        elif args.lines_only:
             output = str(total["lines"])
         elif args.words_only:
             output = str(total["words"])
@@ -513,6 +555,9 @@ def main(argv=None):
             output = format_csv(total, fields, delimiter="\t")
         else:
             output = format_text(total, args.top, fields)
+    elif args.longest:
+        # One word for all the files together, like the --top list.
+        output = longest_word(frequencies)
     elif args.lines_only:
         output = format_table(rows, total, fields=("lines",))
     elif args.words_only:
@@ -528,6 +573,9 @@ def main(argv=None):
         output = format_csv(total, fields, rows, delimiter="\t")
     else:
         output = format_table(rows, total, args.top, fields)
+    if output is None:
+        # --longest and no word in the input: print nothing.
+        return status
     try:
         print(output)
         sys.stdout.flush()
