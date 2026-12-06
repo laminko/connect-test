@@ -133,6 +133,15 @@ class FormatTableTests(unittest.TestCase):
             "1 2 3 total\ntop 5 words:\n  x: 2",
         )
 
+    def test_lines_field_only_is_aligned_to_the_lines_total(self):
+        # Width comes from the lines total (12: 2 digits), not from the
+        # characters total (1016: 4 digits).
+        rows = [("a.txt", counts(2, 3, 16)), ("b b.txt", counts(10, 7, 1000))]
+        self.assertEqual(
+            wordcount.format_table(rows, counts(12, 10, 1016), fields=("lines",)),
+            " 2 a.txt\n10 b b.txt\n12 total",
+        )
+
 
 class CliTestCase(unittest.TestCase):
     """Run the real script in a subprocess, with files in a temporary directory."""
@@ -423,6 +432,22 @@ class SeveralFilesTests(CliTestCase):
         missing2, message2 = self.missing("m2.txt")
         code, out, err = self.run_cli(missing1, missing2)
         self.assertEqual((code, out, err), (2, "0 0 0 total\n", message1 + message2))
+
+    def test_lines_only_prints_lines_and_name_per_file_then_total(self):
+        # Like `wc -l a b`. 10 + 2 = 12 lines: the width is 2 digits.
+        a = self.write("a.txt", b"x\n" * 10)
+        b = self.write("b.txt", b"one two\nthree\n")
+        expected = f"10 {a}\n 2 {b}\n12 total\n"
+        for args in (("--lines-only", a, b), (a, "--lines-only", b), (a, b, "--lines-only")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_lines_only_missing_file_exits_2_and_the_other_files_still_count(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--lines-only", a, missing, b)
+        self.assertEqual((code, out, err), (2, f"2 {a}\n1 {b}\n3 total\n", message))
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
     def test_file_name_that_is_not_utf8_is_printed_as_its_bytes(self):

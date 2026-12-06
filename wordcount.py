@@ -22,7 +22,9 @@ file that cannot be read gets an error message, and the other files
 are still counted; the total is the sum of the files that were read.
 
 --lines-only prints only the number of lines, as a bare number (like
-`wc -l < file`). It cannot be used with --json or --top.
+`wc -l < file`). With two or more files it prints, like `wc -l`, one
+line "lines name" per file, then "lines total". It cannot be used with
+--json or --top.
 
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
@@ -131,17 +133,18 @@ def format_text(result, top=0):
     return "\n".join([f"{key}: {result[key]}" for key in FIELDS] + top_lines(result, top))
 
 
-def format_table(rows, total, top=0):
+def format_table(rows, total, top=0, fields=FIELDS):
     """Return one line per file and a total line, like `wc`.
 
-    rows is a list of (name, counts). Each line is "lines words characters
-    name"; the numbers are right-aligned to the width of the largest total,
-    so the columns line up. The top words in total, if present, follow.
+    rows is a list of (name, counts). Each line is the counts of `fields`
+    (default "lines words characters"), then the name; the numbers are
+    right-aligned to the width of the largest total of those fields, so the
+    columns line up. The top words in total, if present, follow.
     """
-    width = len(str(max(total[key] for key in FIELDS)))
+    width = len(str(max(total[key] for key in fields)))
 
     def line(counts, name):
-        return " ".join(f"{counts[key]:>{width}}" for key in FIELDS) + f" {name}"
+        return " ".join(f"{counts[key]:>{width}}" for key in fields) + f" {name}"
 
     out = [line(counts, name) for name, counts in rows] + [line(total, "total")]
     return "\n".join(out + top_lines(total, top))
@@ -278,6 +281,8 @@ def main(argv=None):
             output = json.dumps(total)
         else:
             output = format_text(total, args.top)
+    elif args.lines_only:
+        output = format_table(rows, total, fields=("lines",))
     elif args.json:
         files = [{"file": name, **counts} for name, counts in rows]
         output = json.dumps({"files": files, "total": total})
