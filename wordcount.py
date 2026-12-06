@@ -12,10 +12,14 @@ lowercased and Unicode punctuation and invisible format characters
 (such as a byte order mark) are stripped from both ends ("The," and
 "the" are the same word); tokens with no letter or digit (such as
 "--" or "|") are left out; ties are in alphabetical order.
+
+Output is always UTF-8, the same encoding as the input, whatever the
+locale or PYTHONIOENCODING says.
 """
 
 import argparse
 import heapq
+import io
 import json
 import sys
 import unicodedata
@@ -123,7 +127,15 @@ def build_parser():
     return parser
 
 
+def use_utf8_output():
+    """Write stdout and stderr as UTF-8, also on a non-UTF-8 locale (e.g. Latin-1)."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8")
+
+
 def main(argv=None):
+    use_utf8_output()
     args = build_parser().parse_args(argv)
     source = "standard input" if args.file is None else repr(args.file)
     try:

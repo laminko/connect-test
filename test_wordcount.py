@@ -130,8 +130,8 @@ class CliTests(unittest.TestCase):
         path.write_bytes(data)
         return str(path)
 
-    def run_cli(self, *args, stdin=b""):
-        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    def run_cli(self, *args, stdin=b"", env_extra=None):
+        env = dict(os.environ, **(env_extra or {}))
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             input=stdin,
@@ -194,6 +194,22 @@ class CliTests(unittest.TestCase):
                 code, out, err = self.run_cli("--top", value)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("must be a positive integer", err)
+
+    def test_output_is_utf8_even_when_stdout_is_latin1(self):
+        code, out, err = self.run_cli(
+            "--top", "1", stdin="日本 日本 ü\n".encode("utf-8"),
+            env_extra={"PYTHONIOENCODING": "latin-1"},
+        )
+        self.assertEqual(
+            (code, out, err),
+            (0, "lines: 1\nwords: 3\ncharacters: 8\ntop 1 words:\n  日本: 2\n", ""),
+        )
+
+    def test_error_message_is_utf8_even_when_stderr_is_latin1(self):
+        missing = str(self.tmp / "日本.txt")
+        code, out, err = self.run_cli(missing, env_extra={"PYTHONIOENCODING": "latin-1"})
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith(f"wordcount: error: cannot read {missing!r}"), err)
 
     def test_missing_file_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp / "missing.txt"))
