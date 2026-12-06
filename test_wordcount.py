@@ -246,6 +246,34 @@ class FormatTableTests(unittest.TestCase):
         )
 
 
+class FormatCsvTests(unittest.TestCase):
+    def test_header_line_then_one_line_of_numbers(self):
+        self.assertEqual(
+            wordcount.format_csv(counts(2, 3, 16)), "lines,words,characters\n2,3,16"
+        )
+
+    def test_bytes_column_follows_characters(self):
+        total = dict(counts(1, 2, 3), bytes=5)
+        self.assertEqual(
+            wordcount.format_csv(total, wordcount.FIELDS_WITH_BYTES),
+            "lines,words,characters,bytes\n1,2,3,5",
+        )
+
+    def test_rows_add_a_file_column_and_a_total_line(self):
+        rows = [("a.txt", counts(2, 3, 16)), ("b b.txt", counts(1, 3, 14))]
+        self.assertEqual(
+            wordcount.format_csv(counts(3, 6, 30), rows=rows),
+            "file,lines,words,characters\na.txt,2,3,16\nb b.txt,1,3,14\ntotal,3,6,30",
+        )
+
+    def test_names_are_quoted_when_they_need_it(self):
+        rows = [('a,"b".txt', counts(1, 1, 1)), ("c\nd.txt", counts(0, 0, 0))]
+        self.assertEqual(
+            wordcount.format_csv(counts(1, 1, 1), rows=rows),
+            'file,lines,words,characters\n"a,""b"".txt",1,1,1\n"c\nd.txt",0,0,0\ntotal,1,1,1',
+        )
+
+
 class CliTestCase(unittest.TestCase):
     """Run the real script in a subprocess, with files in a temporary directory."""
 
@@ -586,6 +614,56 @@ class CliTests(CliTestCase):
                     err,
                 )
 
+    def test_csv_prints_a_header_line_and_one_line_of_counts(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--csv", path)
+        self.assertEqual((code, out, err), (0, "lines,words,characters\n2,3,16\n", ""))
+
+    def test_csv_reads_standard_input(self):
+        code, out, err = self.run_cli("--csv", stdin=b"")
+        self.assertEqual((code, out, err), (0, "lines,words,characters\n0,0,0\n", ""))
+
+    def test_csv_with_bytes(self):
+        code, out, err = self.run_cli("--bytes", "--csv", stdin="日本\n".encode("utf-8"))
+        self.assertEqual(
+            (code, out, err), (0, "lines,words,characters,bytes\n1,1,3,7\n", "")
+        )
+
+    def test_csv_prints_nothing_on_an_input_error(self):
+        code, out, err = self.run_cli("--csv", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+
+    def test_csv_is_not_allowed_with_json_top_or_lines_only(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--csv", "--json"), "--json"),
+            (("--json", "--csv"), "--json"),
+            (("--csv", "--top", "1"), "--top"),
+            (("--top", "1", "--csv"), "--top"),
+            (("--csv", "--lines-only"), "--lines-only"),
+            (("--lines-only", "--csv"), "--lines-only"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        f"wordcount: error: argument --csv: not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
+
+    def test_help_describes_csv(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--csv print the result as CSV", " ".join(out.split()))
+
     def test_lines_only_keeps_input_errors(self):
         code, out, err = self.run_cli("--lines-only", stdin=b"\xff\n")
         self.assertEqual(
@@ -711,6 +789,29 @@ class SeveralFilesTests(CliTestCase):
                 ],
                 "total": dict(counts(3, 4, 19), bytes=23),
             },
+        )
+
+    def test_csv_has_a_file_column_one_line_per_file_and_a_total_line(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli(a, "--csv", missing, b, "--bytes")
+        self.assertEqual(
+            (code, out, err),
+            (
+                2,
+                f"file,lines,words,characters,bytes\n{a},2,3,16,16\n{b},1,3,14,14\n"
+                "total,3,6,30,30\n",
+                message,
+            ),
+        )
+
+    def test_csv_quotes_a_file_name_with_a_comma(self):
+        a = self.write("a,b.txt", b"x\n")
+        b = self.write("c.txt", b"")
+        code, out, err = self.run_cli("--csv", a, b)
+        self.assertEqual(
+            (code, out, err),
+            (0, f'file,lines,words,characters\n"{a}",1,1,2\n{b},0,0,0\ntotal,1,1,2\n', ""),
         )
 
     def test_missing_file_exits_2_and_the_other_files_still_count(self):
