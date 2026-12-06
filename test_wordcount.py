@@ -208,13 +208,29 @@ class CliTests(unittest.TestCase):
     def test_error_message_is_utf8_even_when_stderr_is_latin1(self):
         missing = str(self.tmp / "日本.txt")
         code, out, err = self.run_cli(missing, env_extra={"PYTHONIOENCODING": "latin-1"})
-        self.assertEqual((code, out), (1, ""))
+        self.assertEqual((code, out), (2, ""))
         self.assertTrue(err.startswith(f"wordcount: error: cannot read {missing!r}"), err)
 
-    def test_missing_file_exits_1(self):
-        code, out, err = self.run_cli(str(self.tmp / "missing.txt"))
-        self.assertEqual((code, out), (1, ""))
-        self.assertTrue(err.startswith("wordcount: error: cannot read"), err)
+    def test_missing_file_exits_2(self):
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli(missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_file_in_missing_directory_exits_2(self):
+        missing = str(self.tmp / "no-dir" / "a.txt")
+        code, out, err = self.run_cli("--json", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_help_lists_exit_status(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("2 for a usage error or a file that does not exist", " ".join(out.split()))
 
     def test_directory_exits_1(self):
         code, out, err = self.run_cli(str(self.tmp))

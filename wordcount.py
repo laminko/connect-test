@@ -15,6 +15,10 @@ lowercased and Unicode punctuation and invisible format characters
 
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says.
+
+Exit status: 0 on success; 1 when the input cannot be read or is not
+UTF-8, or the output cannot be written; 2 for a usage error or a file
+that does not exist.
 """
 
 import argparse
@@ -28,6 +32,8 @@ from collections import Counter
 
 PROG = "wordcount"
 FIELDS = ("lines", "words", "characters")
+EXIT_ERROR = 1
+EXIT_USAGE = 2  # also what argparse uses for a bad command line
 
 
 def _strippable(ch):
@@ -111,6 +117,9 @@ def build_parser():
         prog=PROG,
         description="Print the line, word and character counts of a text file"
         " or, when no file is given, of standard input.",
+        epilog="exit status: 0 on success; 1 when the input cannot be read"
+        " or is not UTF-8, or the output cannot be written; 2 for a usage"
+        " error or a file that does not exist",
     )
     parser.add_argument(
         "file", nargs="?", help="path of a UTF-8 text file (default: standard input)"
@@ -135,11 +144,11 @@ def use_utf8_output():
             stream.reconfigure(encoding="utf-8")
 
 
-def fail(message):
-    """Print "wordcount: error: <message>" to stderr if it is open; return exit code 1."""
+def fail(message, code=EXIT_ERROR):
+    """Print "wordcount: error: <message>" to stderr if it is open; return code."""
     if sys.stderr is not None:  # print(file=None) would write to stdout instead
         print(f"{PROG}: error: {message}", file=sys.stderr)
-    return 1
+    return code
 
 
 def main(argv=None):
@@ -158,7 +167,9 @@ def main(argv=None):
             with open(args.file, "rb") as stream:
                 result = count(stream, args.top)
     except OSError as exc:
-        return fail(f"cannot read {source}: {exc.strerror or exc}")
+        # A file that does not exist is a mistake on the command line.
+        code = EXIT_USAGE if isinstance(exc, FileNotFoundError) else EXIT_ERROR
+        return fail(f"cannot read {source}: {exc.strerror or exc}", code)
     except UnicodeDecodeError:
         return fail(f"{source} is not valid UTF-8 text")
     try:
@@ -170,7 +181,7 @@ def main(argv=None):
         # devnull so the flush at exit does not fail again, and exit 1.
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
-        return 1
+        return EXIT_ERROR
     return 0
 
 
