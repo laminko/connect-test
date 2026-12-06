@@ -334,6 +334,14 @@ class CliTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("2 for a usage error or a file that does not exist", " ".join(out.split()))
 
+    def test_help_describes_min_length(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--min-length N with --top, leave out words shorter than N characters",
+            " ".join(out.split()),
+        )
+
     def test_version_flag_prints_name_and_version(self):
         code, out, err = self.run_cli("--version")
         self.assertEqual((code, out, err), (0, "wordcount 1.0\n", ""))
