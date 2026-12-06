@@ -84,6 +84,14 @@ or more files, it prints one word for all the files together, like the
 --top list. It cannot be used with --json, --top, --bytes, --csv,
 --tsv, --lines-only, --words-only or --chars-only.
 
+--unique prints only the number of different words, as a bare number.
+Words are normalized like the --top words ("The", "the" and "THE," are
+one word), and tokens with no letter or digit are left out. With no word
+in the input, it prints 0. With two or more files, it prints one number
+for all the files together, like the --top list. It cannot be used with
+--json, --top, --bytes, --csv, --tsv, --lines-only, --words-only,
+--chars-only or --longest.
+
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
 is not UTF-8 is printed as its original bytes; --json escapes each
@@ -354,6 +362,13 @@ def build_parser():
         " or --chars-only)",
     )
     parser.add_argument(
+        "--unique",
+        action="store_true",
+        help="print only the number of different words, case-insensitive like"
+        " the --top words (not with --json, --top, --bytes, --csv, --tsv,"
+        " --lines-only, --words-only, --chars-only or --longest)",
+    )
+    parser.add_argument(
         "--bytes",
         action="store_true",
         help="also print the size in bytes (like wc -c)",
@@ -479,6 +494,21 @@ def main(argv=None):
         ):
             if used:
                 parser.error(f"argument --longest: not allowed with argument {flag}")
+    if args.unique:
+        # It prints one number: no room for counts or another output format.
+        for flag, used in (
+            ("--json", args.json),
+            ("--top", args.top),
+            ("--bytes", args.bytes),
+            ("--csv", args.csv),
+            ("--tsv", args.tsv),
+            ("--lines-only", args.lines_only),
+            ("--words-only", args.words_only),
+            ("--chars-only", args.chars_only),
+            ("--longest", args.longest),
+        ):
+            if used:
+                parser.error(f"argument --unique: not allowed with argument {flag}")
     if args.csv:
         # A CSV line has one value per column: no room for the --top list.
         for flag, used in (
@@ -520,7 +550,7 @@ def main(argv=None):
     fields = FIELDS_WITH_BYTES if args.bytes else FIELDS
     rows, status = [], 0
     total, frequencies = dict.fromkeys(fields, 0), Counter()
-    collect_words = args.top > 0 or args.longest
+    collect_words = args.top > 0 or args.longest or args.unique
     for path in paths:
         tallied, code = tally_source(path, collect_words, with_bytes=args.bytes)
         if tallied is None:
@@ -541,6 +571,8 @@ def main(argv=None):
             return status
         if args.longest:
             output = longest_word(frequencies)
+        elif args.unique:
+            output = str(len(frequencies))
         elif args.lines_only:
             output = str(total["lines"])
         elif args.words_only:
@@ -558,6 +590,9 @@ def main(argv=None):
     elif args.longest:
         # One word for all the files together, like the --top list.
         output = longest_word(frequencies)
+    elif args.unique:
+        # One number for all the files together, like the --top list.
+        output = str(len(frequencies))
     elif args.lines_only:
         output = format_table(rows, total, fields=("lines",))
     elif args.words_only:

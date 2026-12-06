@@ -988,6 +988,80 @@ class CliTests(CliTestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertIn("--longest print only the longest word", " ".join(out.split()))
 
+    def test_unique_prints_just_the_number_of_different_words(self):
+        path = self.write("a.txt", b"The cat saw the CAT, and the dog.\n")
+        code, out, err = self.run_cli("--unique", path)
+        self.assertEqual((code, out, err), (0, "5\n", ""))
+
+    def test_unique_reads_standard_input(self):
+        # Words are normalized like the --top words; tokens with no letter
+        # or digit are left out.
+        for data, expected in (
+            (b"one\n", "1\n"),
+            (b"a b a b c\n", "3\n"),
+            (b'"Hello," HELLO hello. said me\n', "3\n"),
+            ("\ufeffcaf\u00e9 CAF\u00c9!\n".encode("utf-8"), "1\n"),
+            (b"don't -------- e-mail | dont\n", "3\n"),
+            (b"x\ny\n\nx\n", "2\n"),
+        ):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--unique", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_unique_prints_zero_without_a_word(self):
+        for data in (b"", b"\n\n", b"-- |\n", "\u2014 \u2026".encode("utf-8")):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--unique", stdin=data)
+                self.assertEqual((code, out, err), (0, "0\n", ""))
+
+    def test_unique_is_not_allowed_with_json_top_bytes_csv_tsv_only_flags_or_longest(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for other, flag in (
+            (("--json",), "--json"),
+            (("--top", "1"), "--top"),
+            (("--bytes",), "--bytes"),
+            (("--csv",), "--csv"),
+            (("--tsv",), "--tsv"),
+            (("--lines-only",), "--lines-only"),
+            (("--words-only",), "--words-only"),
+            (("--chars-only",), "--chars-only"),
+            (("--longest",), "--longest"),
+        ):
+            for args in (("--unique",) + other, other + ("--unique",)):
+                with self.subTest(args=args):
+                    code, out, err = self.run_cli(*args, missing)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertTrue(err.startswith("usage: wordcount "), err)
+                    self.assertTrue(
+                        err.endswith(
+                            "wordcount: error: argument --unique:"
+                            f" not allowed with argument {flag}\n"
+                        ),
+                        err,
+                    )
+
+    def test_unique_keeps_input_errors(self):
+        code, out, err = self.run_cli("--unique", stdin=b"word \xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--unique", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_help_describes_unique(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(
+            "--unique print only the number of different words", " ".join(out.split())
+        )
+
     def test_csv_prints_a_header_line_and_one_line_of_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli("--csv", path)
@@ -1425,6 +1499,32 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual(
             (code, out, err),
             (1, "hello\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
+        )
+
+    def test_unique_prints_one_number_for_all_files(self):
+        a = self.write("a.txt", b"alpha beta\n")
+        b = self.write("b.txt", b"Beta gamma\n")
+        c = self.write("c.txt", b"-- |\n")
+        for args, expected in (
+            (("--unique", a, b), "3\n"),  # "beta" is in both files
+            ((b, "--unique", a), "3\n"),
+            ((a, a, "--unique"), "2\n"),
+            (("--unique", c, c), "0\n"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_unique_missing_or_invalid_file_and_the_other_files_still_count(self):
+        a, b = self.two_files()  # hello world foo / one two three
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--unique", a, missing, b)
+        self.assertEqual((code, out, err), (2, "6\n", message))
+        bad = self.write("bad.bin", b"enormous \xff byte\n")
+        code, out, err = self.run_cli("--unique", bad, a)
+        self.assertEqual(
+            (code, out, err),
+            (1, "3\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
         )
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
