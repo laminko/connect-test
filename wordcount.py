@@ -22,8 +22,9 @@ file that cannot be read gets an error message, and the other files
 are still counted; the total is the sum of the files that were read.
 
 Output is always UTF-8, the same encoding as the input, whatever the
-locale or PYTHONIOENCODING says. A file name that is not UTF-8 is
-printed as its original bytes.
+locale or PYTHONIOENCODING says. In the text output, a file name that
+is not UTF-8 is printed as its original bytes; --json escapes each
+such byte as \\udcXX (Python's surrogateescape).
 
 Exit status: 0 on success; 1 when the input cannot be read or is not
 UTF-8, or the output cannot be written; 2 for a usage error or a file

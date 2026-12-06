@@ -299,9 +299,11 @@ class SeveralFilesTests(CliTestCase):
 
     def test_options_can_come_between_files(self):
         a, b = self.two_files()
-        code, out, err = self.run_cli(a, "--json", b)
+        code, out, err = self.run_cli(a, "--top", "1", b, "--json")
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(json.loads(out)["total"], counts(3, 6, 30))
+        self.assertEqual(
+            json.loads(out)["total"], dict(counts(3, 6, 30), top=[{"word": "foo", "count": 1}])
+        )
 
     def test_json_is_one_object_with_files_and_total(self):
         a, b = self.two_files()
@@ -357,11 +359,17 @@ class SeveralFilesTests(CliTestCase):
 
     def test_missing_file_exit_status_wins_over_other_errors(self):
         bad = self.write("bad.bin", b"\xff\n")
-        missing, _ = self.missing()
+        missing, missing_message = self.missing()
+        messages = {
+            bad: f"wordcount: error: {bad!r} is not valid UTF-8 text\n",
+            missing: missing_message,
+        }
         for args in ((bad, missing), (missing, bad)):
             with self.subTest(args=args):
-                code, out, _ = self.run_cli(*args)
-                self.assertEqual((code, out), (2, "0 0 0 total\n"))
+                code, out, err = self.run_cli(*args)
+                self.assertEqual(
+                    (code, out, err), (2, "0 0 0 total\n", "".join(messages[p] for p in args))
+                )
 
     def test_every_file_missing_prints_a_zero_total(self):
         missing1, message1 = self.missing("m1.txt")
