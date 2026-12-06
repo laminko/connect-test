@@ -614,6 +614,64 @@ class CliTests(CliTestCase):
                     err,
                 )
 
+    def test_words_only_prints_just_the_word_count(self):
+        path = self.write("a.txt", b"hello world\nfoo\n")
+        code, out, err = self.run_cli("--words-only", path)
+        self.assertEqual((code, out, err), (0, "3\n", ""))
+
+    def test_words_only_reads_standard_input(self):
+        # Same word rule as without the flag: runs of non-whitespace.
+        for data, expected in ((b"  a \t b\n\n c", "3\n"), (b"", "0\n"), (b"-- | x\n", "3\n")):
+            with self.subTest(data=data):
+                code, out, err = self.run_cli("--words-only", stdin=data)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_words_only_is_not_allowed_with_json_top_bytes_csv_or_lines_only(self):
+        # The file is missing: if it were read before the check, the error
+        # would be "cannot read ..." with no usage line.
+        missing = str(self.tmp / "missing.txt")
+        for args, flag in (
+            (("--words-only", "--json"), "--json"),
+            (("--json", "--words-only"), "--json"),
+            (("--words-only", "--top", "1"), "--top"),
+            (("--top", "1", "--words-only"), "--top"),
+            (("--words-only", "--bytes"), "--bytes"),
+            (("--bytes", "--words-only"), "--bytes"),
+            (("--words-only", "--csv"), "--csv"),
+            (("--csv", "--words-only"), "--csv"),
+            (("--words-only", "--lines-only"), "--lines-only"),
+            (("--lines-only", "--words-only"), "--lines-only"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args, missing)
+                self.assertEqual((code, out), (2, ""))
+                self.assertTrue(err.startswith("usage: wordcount "), err)
+                self.assertTrue(
+                    err.endswith(
+                        "wordcount: error: argument --words-only:"
+                        f" not allowed with argument {flag}\n"
+                    ),
+                    err,
+                )
+
+    def test_words_only_keeps_input_errors(self):
+        code, out, err = self.run_cli("--words-only", stdin=b"\xff\n")
+        self.assertEqual(
+            (code, out, err),
+            (1, "", "wordcount: error: standard input is not valid UTF-8 text\n"),
+        )
+        missing = str(self.tmp / "missing.txt")
+        code, out, err = self.run_cli("--words-only", missing)
+        self.assertEqual(
+            (code, out, err),
+            (2, "", f"wordcount: error: cannot read {missing!r}: No such file or directory\n"),
+        )
+
+    def test_help_describes_words_only(self):
+        code, out, err = self.run_cli("--help")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("--words-only print only the number of words", " ".join(out.split()))
+
     def test_csv_prints_a_header_line_and_one_line_of_counts(self):
         path = self.write("a.txt", b"hello world\nfoo\n")
         code, out, err = self.run_cli("--csv", path)
@@ -885,6 +943,29 @@ class SeveralFilesTests(CliTestCase):
         self.assertEqual((code, out, err), (1, "", message))
         code, out, err = self.run_cli("--lines-only", a, bad, b)
         self.assertEqual((code, out, err), (1, f"2 {a}\n1 {b}\n3 total\n", message))
+
+    def test_words_only_prints_words_and_name_per_file_then_total(self):
+        # Like `wc -w a b`. 3 + 7 = 10 words: the width (2 digits) comes
+        # from the total, not from the widest file.
+        a = self.write("a.txt", b"hello world\nfoo\n")
+        b = self.write("b.txt", b"one two three four five six seven\n")
+        expected = f" 3 {a}\n 7 {b}\n10 total\n"
+        for args in (("--words-only", a, b), (a, "--words-only", b), (a, b, "--words-only")):
+            with self.subTest(args=args):
+                code, out, err = self.run_cli(*args)
+                self.assertEqual((code, out, err), (0, expected, ""))
+
+    def test_words_only_missing_or_invalid_file_and_the_other_files_still_count(self):
+        a, b = self.two_files()
+        missing, message = self.missing()
+        code, out, err = self.run_cli("--words-only", a, missing, b)
+        self.assertEqual((code, out, err), (2, f"3 {a}\n3 {b}\n6 total\n", message))
+        bad = self.write("bad.bin", b"bad \xff byte\n")
+        code, out, err = self.run_cli("--words-only", a, bad)
+        self.assertEqual(
+            (code, out, err),
+            (1, f"3 {a}\n3 total\n", f"wordcount: error: {bad!r} is not valid UTF-8 text\n"),
+        )
 
     @unittest.skipUnless(os.name == "posix", "needs byte file names")
     def test_file_name_that_is_not_utf8_is_printed_as_its_bytes(self):
