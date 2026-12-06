@@ -44,6 +44,14 @@ after "characters" in --json, and with two or more files a 4th column
 line "lines name" per file, then "lines total". It cannot be used with
 --json, --top or --bytes.
 
+--csv prints the counts as CSV: a header line "lines,words,characters"
+(with --bytes, ",bytes" is added), then one line of numbers. With two
+or more files the header starts with "file", then there is one line per
+file and a line "total", like the text output. A file name with a comma,
+a double quote or a line break is put in double quotes, and each double
+quote in it is doubled (the CSV way). It cannot be used with --json,
+--top or --lines-only.
+
 Output is always UTF-8, the same encoding as the input, whatever the
 locale or PYTHONIOENCODING says. In the text output, a file name that
 is not UTF-8 is printed as its original bytes; --json escapes each
@@ -55,6 +63,7 @@ that does not exist. With several files, 2 wins over 1.
 """
 
 import argparse
+import csv
 import heapq
 import io
 import json
@@ -184,6 +193,26 @@ def format_table(rows, total, top=0, fields=FIELDS):
     return "\n".join(out + top_lines(total, top))
 
 
+def format_csv(total, fields=FIELDS, rows=None):
+    """Return the counts of `fields` as CSV lines, starting with a header line.
+
+    Without rows (one input), there is one line: the total. rows is a list
+    of (name, counts) for two or more files: then the header starts with
+    "file", and there is one line per file, then a line "total". Names are
+    quoted when they need it (a comma, a double quote or a line break).
+    """
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    if rows is None:
+        writer.writerow(fields)
+        writer.writerow([total[key] for key in fields])
+    else:
+        writer.writerow(("file",) + tuple(fields))
+        for name, counts in rows + [("total", total)]:
+            writer.writerow([name] + [counts[key] for key in fields])
+    return out.getvalue()[:-1]  # print adds the last "\n"
+
+
 def positive_int(value):
     """argparse type: an integer of 1 or more."""
     try:
@@ -240,6 +269,12 @@ def build_parser():
     )
     parser.add_argument(
         "--json", action="store_true", help="print the result as a JSON object"
+    )
+    parser.add_argument(
+        "--csv",
+        action="store_true",
+        help="print the result as CSV, after a header line (not with --json,"
+        " --top or --lines-only)",
     )
     parser.add_argument(
         "--lines-only",
@@ -329,6 +364,15 @@ def main(argv=None):
         for flag, used in (("--json", args.json), ("--top", args.top), ("--bytes", args.bytes)):
             if used:
                 parser.error(f"argument --lines-only: not allowed with argument {flag}")
+    if args.csv:
+        # A CSV line has one value per column: no room for the --top list.
+        for flag, used in (
+            ("--json", args.json),
+            ("--top", args.top),
+            ("--lines-only", args.lines_only),
+        ):
+            if used:
+                parser.error(f"argument --csv: not allowed with argument {flag}")
     if args.min_length is not None and not args.top:
         # It changes only the --top list: without --top it would do nothing.
         parser.error("argument --min-length: requires argument --top")
@@ -364,6 +408,8 @@ def main(argv=None):
             output = str(total["lines"])
         elif args.json:
             output = json.dumps(total)
+        elif args.csv:
+            output = format_csv(total, fields)
         else:
             output = format_text(total, args.top, fields)
     elif args.lines_only:
@@ -371,6 +417,8 @@ def main(argv=None):
     elif args.json:
         files = [{"file": name, **counts} for name, counts in rows]
         output = json.dumps({"files": files, "total": total})
+    elif args.csv:
+        output = format_csv(total, fields, rows)
     else:
         output = format_table(rows, total, args.top, fields)
     try:
